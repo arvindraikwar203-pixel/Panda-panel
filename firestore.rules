@@ -1,0 +1,11 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The Express server acts as the secure proxy.
+    // Client SDK is used on the server, so we must allow read/write from the server.
+    // Since Firebase Auth is not used (custom auth), request.auth is always null.
+    match /{document=**} {
+      allow read, write: if true;
+    }
+  }
+}

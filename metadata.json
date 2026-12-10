@@ -1,0 +1,6 @@
+{
+  "name": "PANDA PANEL",
+  "description": "Premium dark blue and slate investment and earning fintech web application with user dashboard, referral network, transaction processing, and an executive admin panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

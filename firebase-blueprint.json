@@ -1,0 +1,93 @@
+{
+  "collections": {
+    "users": {
+      "documents": {
+        "user-1": {
+          "fields": {
+            "username": "Mayank",
+            "mobile": "7000000000",
+            "email": "mayank@example.com",
+            "passwordHash": "1234",
+            "referralCode": "PANDAMAYANK",
+            "referredBy": "ADMIN",
+            "walletBalance": 10000,
+            "totalEarnings": 2500,
+            "referralIncome": 500,
+            "kycStatus": "Approved",
+            "role": "admin",
+            "createdAt": "2026-07-01T10:00:00.000Z",
+            "lastActive": "2026-07-22T01:15:11.434Z",
+            "isOnline": false
+          }
+        },
+        "user-2": {
+          "fields": {
+            "username": "DemoUser",
+            "mobile": "1234567890",
+            "email": "demo@example.com",
+            "passwordHash": "1234",
+            "referralCode": "PANDADEMO",
+            "referredBy": "PANDAMAYANK",
+            "walletBalance": 500,
+            "totalEarnings": 100,
+            "referralIncome": 0,
+            "kycStatus": "Pending",
+            "role": "user",
+            "createdAt": "2026-07-05T12:00:00.000Z",
+            "lastActive": "2026-07-22T01:15:11.434Z",
+            "isOnline": false
+          }
+        }
+      }
+    },
+    "transactions": {
+      "documents": {
+        "tx-1": {
+          "fields": {
+            "userId": "user-2",
+            "username": "DemoUser",
+            "type": "deposit",
+            "amount": 1000,
+            "method": "UPI QR Payment",
+            "utr": "123456789012",
+            "status": "pending",
+            "createdAt": "2026-07-20T01:15:11.434Z"
+          }
+        }
+      }
+    },
+    "bankAccounts": {
+      "documents": {
+        "bank-1": {
+          "fields": {
+            "userId": "user-2",
+            "holderName": "Demo User",
+            "bankName": "State Bank of India",
+            "accountNumber": "12345678901",
+            "ifsc": "SBIN0001234",
+            "upiId": "demouser@okaxis"
+          }
+        }
+      }
+    },
+    "supportTickets": {
+      "documents": {}
+    },
+    "settings": {
+      "documents": {
+        "admin": {
+          "fields": {
+            "withdrawalEnabled": true,
+            "minWithdrawal": 100,
+            "supportWhatsapp": "917000000000",
+            "supportTelegram": "panda_support",
+            "upiId": "panda@upi",
+            "upiQrImage": "",
+            "usdtAddress": "0x123...abc",
+            "usdtQrImage": ""
+          }
+        }
+      }
+    }
+  }
+}
