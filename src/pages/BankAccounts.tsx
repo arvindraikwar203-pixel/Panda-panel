@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { fetchApi } from "../lib/utils";
 import { Building2, Plus } from "lucide-react";
+import { safeString } from "../lib/safeFormat";
 
 export default function BankAccounts() {
   const [accounts, setAccounts] = useState<any[]>([]);
@@ -9,7 +10,10 @@ export default function BankAccounts() {
   const [form, setForm] = useState({ accountName: "", accountNumber: "", bankName: "", routingNumber: "" });
 
   const loadAccounts = () => {
-    fetchApi("/api/bank-accounts").then(setAccounts).finally(() => setLoading(false));
+    fetchApi("/api/bank-accounts")
+      .then((res) => setAccounts(Array.isArray(res) ? res.filter(Boolean) : []))
+      .catch(() => {})
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -79,22 +83,22 @@ export default function BankAccounts() {
         ) : accounts.length === 0 ? (
           <p className="text-neutral-500">No linked bank accounts.</p>
         ) : (
-          accounts.map(acc => (
-            <div key={acc.id} className="bg-neutral-950 border border-neutral-800 p-5 rounded-2xl flex items-start gap-4">
+          accounts.map((acc, idx) => (
+            <div key={acc?.id || `acc-${idx}`} className="bg-neutral-950 border border-neutral-800 p-5 rounded-2xl flex items-start gap-4">
               <div className="w-10 h-10 rounded-full bg-neutral-900 flex items-center justify-center border border-neutral-800 shrink-0">
                 <Building2 className="w-5 h-5 text-neutral-400" />
               </div>
               <div>
-                <h3 className="text-white font-medium">{acc.bankName}</h3>
-                <p className="text-neutral-400 text-sm mt-0.5">{acc.accountName}</p>
+                <h3 className="text-white font-medium">{safeString(acc?.bankName, "Bank Account")}</h3>
+                <p className="text-neutral-400 text-sm mt-0.5">{safeString(acc?.accountName, "Account Holder")}</p>
                 <div className="mt-3 flex gap-4 text-sm">
                   <div className="text-neutral-500">
                     <span className="block text-xs uppercase tracking-wider mb-0.5">Account</span>
-                    <span className="text-neutral-300">••••{acc.accountNumber.slice(-4)}</span>
+                    <span className="text-neutral-300">••••{safeString(acc?.accountNumber).slice(-4) || "****"}</span>
                   </div>
                   <div className="text-neutral-500">
                     <span className="block text-xs uppercase tracking-wider mb-0.5">Routing</span>
-                    <span className="text-neutral-300">{acc.routingNumber}</span>
+                    <span className="text-neutral-300">{safeString(acc?.routingNumber, "N/A")}</span>
                   </div>
                 </div>
               </div>

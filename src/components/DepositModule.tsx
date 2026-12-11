@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { SiteSettings } from "../types";
 import LiveActivityTicker from "./LiveActivityTicker";
+import { safeNumber, safeString } from "../lib/safeFormat";
 
 interface DepositModuleProps {
   settings: SiteSettings;
@@ -31,7 +32,11 @@ export default function DepositModule({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const safeMinDeposit = safeNumber(settings?.minDeposit, 2000);
+  const safeUpiId = safeString(settings?.upiId, "Not configured");
+
   const handleCopy = (text: string, type: string) => {
+    if (!text) return;
     navigator.clipboard.writeText(text);
     setCopiedText(type);
     setTimeout(() => setCopiedText(null), 1500);
@@ -53,7 +58,7 @@ export default function DepositModule({
     setError(null);
     setSuccess(null);
 
-    const amtNum = settings.minDeposit;
+    const amtNum = safeMinDeposit;
 
     if (!utr || utr.trim().length < 8) {
       setError("Please enter a valid Transaction UTR reference (min 8 digits)");
@@ -115,7 +120,7 @@ export default function DepositModule({
         </div>
       </div>
 
-      {settings.depositEnabled === false ? (
+      {settings?.depositEnabled === false ? (
         <div className="bg-[#0D1425] border border-red-500/20 text-red-400 p-6 rounded-[24px] flex flex-col items-center justify-center text-center space-y-3">
           <div className="bg-red-500/10 p-3.5 rounded-full border border-red-500/20">
             <Lock className="w-6 h-6 text-red-500" />
@@ -154,7 +159,7 @@ export default function DepositModule({
                 <input
                   type="number"
                   readOnly
-                  value={settings.minDeposit}
+                  value={safeMinDeposit}
                   className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-2xl pl-8 pr-4 py-3 text-lg font-black text-red-400 outline-none transition font-mono cursor-not-allowed"
                 />
               </div>
@@ -166,13 +171,13 @@ export default function DepositModule({
               <div className="space-y-2">
                 <span className="text-[10px] uppercase font-black text-red-500 tracking-wider block">Official UPI Details</span>
                 <p className="text-[10px] text-slate-400 leading-relaxed">
-                  Send your payment of ₹{settings.minDeposit} directly to the verified company UPI ID below from any secure application (GPay, PhonePe, Paytm).
+                  Send your payment of ₹{safeMinDeposit} directly to the verified company UPI ID below from any secure application (GPay, PhonePe, Paytm).
                 </p>
                 <div className="flex items-center justify-between bg-[#0D1425] border border-slate-800/40 rounded-xl p-3">
-                  <span className="font-mono text-[11px] font-black text-slate-200 select-all">{settings.upiId}</span>
+                  <span className="font-mono text-[11px] font-black text-slate-200 select-all">{safeUpiId}</span>
                   <button
                     type="button"
-                    onClick={() => handleCopy(settings.upiId, "upi")}
+                    onClick={() => handleCopy(settings?.upiId || "", "upi")}
                     className="text-[10px] text-red-500 hover:text-red-400 font-black flex items-center gap-1 uppercase tracking-wider"
                   >
                     <Copy className="w-3.5 h-3.5" />

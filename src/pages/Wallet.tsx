@@ -3,6 +3,7 @@ import { useAuth } from "../lib/AuthContext";
 import { fetchApi, cn } from "../lib/utils";
 import { ArrowDownToLine, ArrowUpFromLine, Clock, CheckCircle2, XCircle } from "lucide-react";
 import { format } from "date-fns";
+import { parseSafeDate, safeNumber, safeString } from "../lib/safeFormat";
 
 export default function Wallet() {
   const { user, refreshUser } = useAuth();
@@ -13,7 +14,9 @@ export default function Wallet() {
   const [transactions, setTransactions] = useState<any[]>([]);
 
   const loadTransactions = () => {
-    fetchApi("/api/wallet/transactions").then(setTransactions);
+    fetchApi("/api/wallet/transactions")
+      .then((res) => setTransactions(Array.isArray(res) ? res.filter(Boolean) : []))
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -124,35 +127,39 @@ export default function Wallet() {
             {transactions.length === 0 ? (
               <p className="text-gray-500 text-[10px] font-bold uppercase tracking-widest text-center py-4">No transactions found.</p>
             ) : (
-              transactions.map((tx) => (
-                <div key={tx.id} className="flex items-center justify-between relative overflow-hidden pb-4 border-b border-white/5 last:border-0 last:pb-0">
+              transactions.map((tx, idx) => {
+                const txDate = parseSafeDate(tx?.createdAt);
+                const isDeposit = tx?.type === "deposit";
+                return (
+                <div key={tx?.id || `wtx-${idx}`} className="flex items-center justify-between relative overflow-hidden pb-4 border-b border-white/5 last:border-0 last:pb-0">
                   <div className="flex items-center gap-3">
                     <div className={cn("w-8 h-8 rounded-xl flex items-center justify-center border",
-                      tx.type === "deposit" ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-500" : "bg-[#ff204e]/10 border-[#ff204e]/20 text-[#ff204e]"
+                      isDeposit ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-500" : "bg-[#ff204e]/10 border-[#ff204e]/20 text-[#ff204e]"
                     )}>
-                      {tx.type === "deposit" ? <ArrowDownToLine className="w-4 h-4" /> : <ArrowUpFromLine className="w-4 h-4" />}
+                      {isDeposit ? <ArrowDownToLine className="w-4 h-4" /> : <ArrowUpFromLine className="w-4 h-4" />}
                     </div>
                     <div>
-                      <p className="text-xs text-white font-black capitalize tracking-wider">{tx.type}</p>
+                      <p className="text-xs text-white font-black capitalize tracking-wider">{safeString(tx?.type, "transaction")}</p>
                       <div className="flex items-center gap-1.5 mt-0.5">
-                        {tx.status === "pending" && <Clock className="w-2.5 h-2.5 text-yellow-500" />}
-                        {tx.status === "approved" && <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />}
-                        {tx.status === "rejected" && <XCircle className="w-2.5 h-2.5 text-[#ff204e]" />}
+                        {tx?.status === "pending" && <Clock className="w-2.5 h-2.5 text-yellow-500" />}
+                        {tx?.status === "approved" && <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />}
+                        {tx?.status === "rejected" && <XCircle className="w-2.5 h-2.5 text-[#ff204e]" />}
                         <p className={cn("text-[8px] font-bold uppercase tracking-widest",
-                          tx.status === "pending" ? "text-yellow-500" :
-                          tx.status === "approved" ? "text-emerald-500" : "text-[#ff204e]"
-                        )}>{tx.status}</p>
+                          tx?.status === "pending" ? "text-yellow-500" :
+                          tx?.status === "approved" ? "text-emerald-500" : "text-[#ff204e]"
+                        )}>{safeString(tx?.status, "pending")}</p>
                       </div>
                     </div>
                   </div>
                   <div className="text-right">
-                    <p className={cn("text-sm font-black tracking-wider", tx.type === "deposit" ? "text-emerald-500" : "text-[#ff204e]")}>
-                      {tx.type === "deposit" ? "+" : "-"}₹{tx.amount.toLocaleString("en-IN")}
+                    <p className={cn("text-sm font-black tracking-wider", isDeposit ? "text-emerald-500" : "text-[#ff204e]")}>
+                      {isDeposit ? "+" : "-"}₹{safeNumber(tx?.amount, 0).toLocaleString("en-IN")}
                     </p>
-                    <p className="text-[9px] text-gray-500 font-mono tracking-wider mt-0.5">{format(new Date(tx.createdAt), "MMM d, HH:mm")}</p>
+                    <p className="text-[9px] text-gray-500 font-mono tracking-wider mt-0.5">{txDate ? format(txDate, "MMM d, HH:mm") : "N/A"}</p>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

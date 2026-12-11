@@ -2,6 +2,7 @@ import { apiFetch } from "../lib/api";
 import React, { useEffect, useState } from "react";
 import { ArrowUpRight, ArrowDownLeft, RefreshCw, Users, Lock } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { safeNumber, safeString } from "../lib/safeFormat";
 
 interface Activity {
   id: string;
@@ -52,7 +53,8 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
     }
   }, [propsActivities]);
 
-  const activities = propsActivities !== undefined ? propsActivities : internalActivities;
+  const rawActivities = propsActivities !== undefined ? propsActivities : internalActivities;
+  const activities = Array.isArray(rawActivities) ? rawActivities.filter(Boolean) : [];
   const locked = propsIsLocked !== undefined ? propsIsLocked : isLocked;
 
   if (!activities.length && !locked) return null;
@@ -86,9 +88,13 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
             {activities.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-4">No recent live activity.</p>
             ) : (
-              activities.map((activity) => (
+              activities.map((activity, idx) => {
+                const isDeposit = activity?.type === "deposit";
+                const safeType = isDeposit ? "deposit" : "withdrawal";
+                const safeAmount = safeNumber(activity?.amount, 0);
+                return (
                 <motion.div
-                  key={activity.id}
+                  key={activity?.id || `live-${idx}`}
                   initial={{ opacity: 0, y: -10 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.95 }}
@@ -98,36 +104,37 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
                   <div className="flex items-center gap-4">
                     <div
                       className={`p-2.5 rounded-xl ${
-                        activity.type === "deposit"
+                        isDeposit
                           ? "bg-green-500/10 text-green-400"
                           : "bg-red-500/10 text-red-400"
                       }`}
                     >
-                      {activity.type === "deposit" ? (
+                      {isDeposit ? (
                         <ArrowDownLeft className="w-5 h-5" strokeWidth={2.5} />
                       ) : (
                         <ArrowUpRight className="w-5 h-5" strokeWidth={2.5} />
                       )}
                     </div>
                     <div>
-                      <div className="font-bold text-slate-200 text-[13px] mb-1">{activity.username}</div>
+                      <div className="font-bold text-slate-200 text-[13px] mb-1">{safeString(activity?.username, "Member")}</div>
                       <div className="text-[9px] text-slate-500 uppercase tracking-widest">
-                        {activity.type} • <span className="text-green-500 font-bold capitalize">Confirmed by Admin</span>
+                        {safeType} • <span className="text-green-500 font-bold capitalize">Confirmed by Admin</span>
                       </div>
                     </div>
                   </div>
                   <div className="text-right">
                     <div
                       className={`font-mono font-bold text-sm mb-1 tracking-tight ${
-                        activity.type === "deposit" ? "text-green-400" : "text-red-400"
+                        isDeposit ? "text-green-400" : "text-red-400"
                       }`}
                     >
-                      {activity.type === "deposit" ? "+" : "-"}₹{activity.amount.toLocaleString()}
+                      {isDeposit ? "+" : "-"}₹{safeAmount.toLocaleString()}
                     </div>
-                    <div className="text-[10px] text-slate-500 font-medium tracking-wide">{activity.timeAgo}</div>
+                    <div className="text-[10px] text-slate-500 font-medium tracking-wide">{safeString(activity?.timeAgo, "Just now")}</div>
                   </div>
                 </motion.div>
-              ))
+              );
+              })
             )}
           </AnimatePresence>
         </div>

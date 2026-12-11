@@ -8,6 +8,7 @@ import {
 import { motion } from "motion/react";
 import LiveActivityTicker from "./LiveActivityTicker";
 import { Transaction, User, SiteSettings, BankAccount } from "../types";
+import { formatSafeTime, safeNumber, safeString } from "../lib/safeFormat";
 
 interface UserDashboardProps {
   user: User;
@@ -40,35 +41,40 @@ export default function UserDashboard({
 }: UserDashboardProps) {
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const safeBanks = Array.isArray(banks) ? banks.filter(Boolean) : [];
+  const safeTransactions = Array.isArray(transactions) ? transactions.filter(Boolean) : [];
+  const safeActivities = Array.isArray(tickerActivities) ? tickerActivities.filter(Boolean) : [];
+
   // Calculate Ticker Stats
-  const tickerDeposits = (tickerActivities || []).filter(a => a?.type === "deposit").reduce((sum, a) => sum + (Number(a?.amount) || 0), 0);
-  const tickerWithdrawals = (tickerActivities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + (Number(a?.amount) || 0), 0);
+  const tickerDeposits = safeActivities.filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
+  const tickerWithdrawals = safeActivities.filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
   const tickerVolume = tickerDeposits + tickerWithdrawals;
   const tickerCommissionRaw = tickerVolume * 0.1;
   const pandaBalanceDisplayRaw = (tickerDeposits - tickerWithdrawals) - tickerCommissionRaw;
 
   // Gate the system behind 2000 deposit condition
-  const hasMinDeposit = (transactions || []).some(t => t?.type === "deposit" && t?.status === "approved" && Number(t?.amount) >= 2000);
+  const hasMinDeposit = safeTransactions.some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
   const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
   const pandaBalanceDisplay = hasMinDeposit ? pandaBalanceDisplayRaw : 0;
 
   // 10% Commission Logic
-  const baseBoardBalance = (Number(user?.walletBalance) || 0) + (Number(pandaBalanceDisplay) || 0);
+  const baseBoardBalance = safeNumber(user?.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0);
   const boardBalanceDeduction = baseBoardBalance * 0.10;
   const displayBoardBalance = Math.max(0, baseBoardBalance); // Keep 100% balance on the board
 
-  const baseCommission = (Number(user?.referralIncome) || 0) + tickerCommission;
+  const baseCommission = safeNumber(user?.referralIncome, 0) + tickerCommission;
   const displayEarnedCommission = Math.max(0, baseCommission + boardBalanceDeduction);
 
   const handleCopyReferral = () => {
-    const referralLink = `${window.location.origin}/?ref=${user.referralCode}`;
-    navigator.clipboard.writeText(referralLink);
+    const code = safeString(user?.referralCode);
+    const referralLink = `${window.location.origin}/?ref=${code}`;
+    navigator.clipboard?.writeText(referralLink).catch(() => {});
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const getKycBadgeColor = () => {
-    switch(user.kycStatus) {
+    switch(user?.kycStatus) {
       case "Approved": return "bg-green-500/10 text-green-400 border-green-500/20";
       case "Pending": return "bg-red-500/10 text-red-400 border-red-500/20 animate-pulse";
       default: return "bg-red-500/10 text-red-400 border-red-500/20";
@@ -142,7 +148,7 @@ export default function UserDashboard({
 
           {/* Telegram Large Button */}
           <a
-            href={settings.telegramSupport}
+            href={safeString(settings?.telegramSupport, "#")}
             target="_blank"
             rel="noopener noreferrer"
             className="flex-1 bg-slate-900/60 border border-slate-800/80 rounded-[28px] p-4 flex flex-col items-center justify-center gap-2 group transition active:scale-95"
@@ -174,7 +180,7 @@ export default function UserDashboard({
           </div>
 
           <div className="bg-slate-900/40 border border-slate-800/60 rounded-3xl p-4 h-[180px] overflow-y-auto space-y-2 custom-scrollbar">
-            {banks.length === 0 ? (
+            {safeBanks.length === 0 ? (
               <div className="flex flex-col items-center justify-center text-center gap-4 h-full">
                 <p className="text-[10px] font-bold text-slate-500 uppercase tracking-tighter leading-tight">
                   No bank accounts<br />linked
@@ -187,23 +193,23 @@ export default function UserDashboard({
                 </button>
               </div>
             ) : (
-              banks.map((bank) => (
-                <div key={bank.id} className="bg-slate-950/60 border border-slate-800/50 rounded-2xl p-3 space-y-2">
+              safeBanks.map((bank, idx) => (
+                <div key={bank?.id || `bank-${idx}`} className="bg-slate-950/60 border border-slate-800/50 rounded-2xl p-3 space-y-2">
                   <div className="flex justify-between items-start">
                     <div>
-                      <div className="text-[9px] font-black text-red-500 uppercase">{bank.bankName}</div>
-                      <div className="text-[10px] font-bold text-slate-200 truncate max-w-[100px]">{bank.holderName}</div>
+                      <div className="text-[9px] font-black text-red-500 uppercase">{safeString(bank?.bankName, "Bank")}</div>
+                      <div className="text-[10px] font-bold text-slate-200 truncate max-w-[100px]">{safeString(bank?.holderName, "Account")}</div>
                     </div>
                     <button
-                      onClick={() => onToggleBankStatus(bank.id, !bank.isActive)}
+                      onClick={() => bank?.id && onToggleBankStatus(bank.id, !bank.isActive)}
                       className={`px-2 py-0.5 rounded-full text-[8px] font-black uppercase transition ${
-                        bank.isActive ? "bg-green-500/10 text-green-400 border border-green-500/20" : "bg-red-500/10 text-red-400 border border-red-500/20"
+                        bank?.isActive ? "bg-green-500/10 text-green-400 border border-green-500/20" : "bg-red-500/10 text-red-400 border border-red-500/20"
                       }`}
                     >
-                      {bank.isActive ? "Active" : "Deactivated"}
+                      {bank?.isActive ? "Active" : "Deactivated"}
                     </button>
                   </div>
-                  <div className="text-[9px] font-mono text-slate-500">{bank.accountNumber}</div>
+                  <div className="text-[9px] font-mono text-slate-500">{safeString(bank?.accountNumber, "N/A")}</div>
                 </div>
               ))
             )}
@@ -255,22 +261,22 @@ export default function UserDashboard({
                <span className="text-[9px] font-black text-slate-500 uppercase tracking-tighter">REAL-TIME RECORDS</span>
             </div>
             <div className="p-3 space-y-3 overflow-y-auto custom-scrollbar flex-1">
-              {transactions.length === 0 ? (
+              {safeTransactions.length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-4">No transactions yet.</p>
               ) : (
-                transactions.map((act) => {
-                  const date = new Date(act.createdAt);
-                  const timeStr = date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+                safeTransactions.map((act, idx) => {
+                  const timeStr = formatSafeTime(act?.createdAt);
+                  const txType = safeString(act?.type, "transaction").replace(/_/g, " ");
                   return (
-                    <div key={act.id} className="flex flex-col gap-0.5">
+                    <div key={act?.id || `tx-${idx}`} className="flex flex-col gap-0.5">
                       <div className="flex justify-between items-center">
-                        <span className="text-[10px] font-black text-slate-200 capitalize">{act.type.replace('_', ' ')}</span>
+                        <span className="text-[10px] font-black text-slate-200 capitalize">{txType}</span>
                         <span className="text-[8px] font-bold text-slate-600 uppercase">{timeStr}</span>
                       </div>
                       <div className="flex justify-between items-center">
-                        <span className="text-[9px] font-bold text-slate-500 uppercase tracking-tighter">{act.status}</span>
-                        <span className={"text-[10px] font-bold uppercase tracking-tighter " + (act.type === 'deposit' ? 'text-green-500' : 'text-red-500')}>
-                          {act.type === 'deposit' ? '+' : '-'}₹{(Number(act.amount) || 0).toLocaleString()}
+                        <span className="text-[9px] font-bold text-slate-500 uppercase tracking-tighter">{safeString(act?.status, "pending")}</span>
+                        <span className={"text-[10px] font-bold uppercase tracking-tighter " + (act?.type === 'deposit' ? 'text-green-500' : 'text-red-500')}>
+                          {act?.type === 'deposit' ? '+' : '-'}₹{safeNumber(act?.amount, 0).toLocaleString()}
                         </span>
                       </div>
                     </div>
@@ -294,7 +300,7 @@ export default function UserDashboard({
         </div>
         
         <div className="flex items-center gap-2 bg-slate-950/80 border border-slate-800/50 rounded-2xl p-2 pl-4">
-          <span className="font-mono text-[10px] font-black text-red-500 tracking-widest truncate flex-1">{user.referralCode}</span>
+          <span className="font-mono text-[10px] font-black text-red-500 tracking-widest truncate flex-1">{safeString(user?.referralCode, "N/A")}</span>
           <button
             onClick={handleCopyReferral}
             className="bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[9px] font-black text-slate-200 px-4 py-2 rounded-xl transition uppercase"

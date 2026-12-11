@@ -1,4 +1,13 @@
 import { apiFetch } from "./lib/api";
+import { rtdb, ref, set, onDisconnect } from "./lib/firebase";
+import {
+  normalizeClientUser,
+  formatSafeDate,
+  safeInitials,
+  safeIdPreview,
+  safeString,
+  safeNumber,
+} from "./lib/safeFormat";
 import React, { useState, useEffect } from "react";
 import { 
   Shield, Landmark, Users, MessageSquare, Bell, LogOut, Key, UserCheck, 
@@ -65,11 +74,19 @@ export default function App() {
 
   useEffect(() => {
     const handleWaking = (e: any) => {
-      setDbWakingMsg(e.detail.message);
+      setDbWakingMsg(e?.detail?.message || null);
       setTimeout(() => setDbWakingMsg(null), 10000); // clear after 10s
     };
+    const handleRecover = () => {
+      setCurrentTab("dashboard");
+      setShowNotifications(false);
+    };
     window.addEventListener('db-waking-up', handleWaking);
-    return () => window.removeEventListener('db-waking-up', handleWaking);
+    window.addEventListener('panda-panel-recover', handleRecover);
+    return () => {
+      window.removeEventListener('db-waking-up', handleWaking);
+      window.removeEventListener('panda-panel-recover', handleRecover);
+    };
   }, []);
 
 
@@ -99,7 +116,12 @@ export default function App() {
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (response.ok) {
-        setUser(data);
+        const normalized = normalizeClientUser(data);
+        if (normalized) {
+          setUser(normalized);
+        } else {
+          handleLogout();
+        }
       } else {
         // Clear stale token
         handleLogout();
@@ -118,17 +140,18 @@ export default function App() {
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
-      if (response.ok) {
-        setTransactions(data.transactions || []);
-        if (user) {
-          setUser(prev => prev ? {
+      if (response.ok && data && typeof data === "object") {
+        setTransactions(Array.isArray(data.transactions) ? data.transactions.filter(Boolean) : []);
+        setUser(prev => {
+          if (!prev) return null;
+          return normalizeClientUser({
             ...prev,
-            walletBalance: data.walletBalance,
-            totalEarnings: data.totalEarnings,
-            referralIncome: data.referralIncome,
-            kycStatus: data.kycStatus
-          } : null);
-        }
+            walletBalance: data.walletBalance !== undefined ? safeNumber(data.walletBalance, prev.walletBalance) : prev.walletBalance,
+            totalEarnings: data.totalEarnings !== undefined ? safeNumber(data.totalEarnings, prev.totalEarnings) : prev.totalEarnings,
+            referralIncome: data.referralIncome !== undefined ? safeNumber(data.referralIncome, prev.referralIncome) : prev.referralIncome,
+            kycStatus: data.kycStatus || prev.kycStatus
+          });
+        });
       }
     } catch (err) {
       console.error("Error loading statistics", err);
@@ -146,7 +169,7 @@ export default function App() {
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (response.ok && Array.isArray(data)) {
-        setNotifications(data);
+        setNotifications(data.filter(Boolean));
       }
     } catch (err) {
       console.error("Error loading notifications", err);
@@ -163,7 +186,7 @@ export default function App() {
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (Array.isArray(data)) {
-        setBanks(data);
+        setBanks(data.filter(Boolean));
       }
     } catch (err) {
       console.error("Error loading bank accounts", err);
@@ -198,9 +221,9 @@ export default function App() {
   useEffect(() => {
     if (token) {
       handleRefreshData();
-      // Poll notifications and stats every 15s to keep it dynamic and live
+      // Poll notifications and stats every 15s while tab is visible
       const interval = setInterval(() => {
-        if (token) {
+        if (token && (typeof document === "undefined" || document.visibilityState !== "hidden")) {
           fetchStats(token);
           fetchNotifications(token);
         }
@@ -210,6 +233,65 @@ export default function App() {
       fetchGlobalSettings();
     }
   }, [token]);
+
+  // Safely publish client online presence to RTDB when logged in
+  useEffect(() => {
+    const userId = user?.id;
+    if (!rtdb || !userId) return;
+
+    let cancelled = false;
+    const presenceRef = ref(rtdb, `presence/${userId}`);
+
+    const pushPresence = (online: boolean) => {
+      if (cancelled) return;
+      try {
+        set(presenceRef, {
+          isOnline: online,
+          lastActive: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      } catch {
+        // Ignore RTDB write errors safely
+      }
+    };
+
+    try {
+      onDisconnect(presenceRef)
+        .set({
+          isOnline: false,
+          lastActive: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore onDisconnect registration failures
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        pushPresence(true);
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
+    }
+
+    pushPresence(true);
+    const heartbeat = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+        pushPresence(true);
+      }
+    }, 45000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(heartbeat);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
+      }
+    };
+  }, [user?.id]);
 
   const handleLoginSuccess = (newToken: string, loginUser: { id: string; username: string; role: "user" | "admin" }) => {
     localStorage.setItem("panda_token", newToken);
@@ -307,20 +389,20 @@ export default function App() {
     }
   };
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = Array.isArray(notifications) ? notifications.filter(n => n && !n.read).length : 0;
 
   // 10% Deduction and Earned Commission Logic
-  const tickerDeposits = (activities || []).filter(a => a?.type === "deposit").reduce((sum, a) => sum + (Number(a?.amount) || 0), 0);
-  const tickerWithdrawals = (activities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + (Number(a?.amount) || 0), 0);
+  const tickerDeposits = (activities || []).filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
+  const tickerWithdrawals = (activities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
   const tickerVolume = tickerDeposits + tickerWithdrawals;
   const tickerCommissionRaw = tickerVolume * 0.1;
-  const hasMinDeposit = (transactions || []).some(t => t?.type === "deposit" && t?.status === "approved" && Number(t?.amount) >= 2000);
+  const hasMinDeposit = (transactions || []).some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
   const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
   const pandaBalanceDisplay = hasMinDeposit ? ((tickerDeposits - tickerWithdrawals) - tickerCommissionRaw) : 0;
 
-  const baseBoardBalance = user ? ((Number(user.walletBalance) || 0) + (Number(pandaBalanceDisplay) || 0)) : 0;
+  const baseBoardBalance = user ? (safeNumber(user.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0)) : 0;
   const boardBalanceDeduction = baseBoardBalance * 0.10;
-  const displayEarnedCommission = user ? ((Number(user.referralIncome) || 0) + tickerCommission + boardBalanceDeduction) : 0;
+  const displayEarnedCommission = user ? (safeNumber(user.referralIncome, 0) + tickerCommission + boardBalanceDeduction) : 0;
 
   const urlParams = new URLSearchParams(window.location.search);
   const showAdminGate = urlParams.get("mode") === "admin";
@@ -611,23 +693,23 @@ export default function App() {
                     {/* User Info Details Summary */}
                     <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 text-center relative overflow-hidden">
                       <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-red-500 to-rose-300 flex items-center justify-center font-bold text-white text-2xl mx-auto shadow-md">
-                        {user.username.substring(0, 2).toUpperCase()}
+                        {safeInitials(user?.username, "PP")}
                       </div>
-                      <h3 className="font-extrabold text-slate-100 text-lg mt-3">{user.username}</h3>
-                      <p className="text-xs text-slate-400 mt-0.5 font-mono">{user.email || "No email linked"}</p>
+                      <h3 className="font-extrabold text-slate-100 text-lg mt-3">{safeString(user?.username, "User")}</h3>
+                      <p className="text-xs text-slate-400 mt-0.5 font-mono">{safeString(user?.email) || "No email linked"}</p>
 
                       <div className="mt-4 flex justify-center gap-2">
                         <span className="text-[10px] px-2.5 py-1 bg-slate-950 rounded-xl border border-slate-850 font-bold text-slate-300">
-                          ID: {user.id.substring(0, 8).toUpperCase()}
+                          ID: {safeIdPreview(user?.id, 8)}
                         </span>
                         <span className={`text-[10px] px-2.5 py-1 rounded-xl border font-bold ${
-                          user.kycStatus === "Approved" 
+                          user?.kycStatus === "Approved" 
                             ? "bg-green-500/10 text-green-400 border-green-500/20" 
-                            : user.kycStatus === "Pending"
+                            : user?.kycStatus === "Pending"
                             ? "bg-red-500/10 text-red-400 border-red-500/20 animate-pulse"
                             : "bg-red-500/10 text-red-400 border-red-500/20"
                         }`}>
-                          KYC: {user.kycStatus}
+                          KYC: {user?.kycStatus || "Not Submitted"}
                         </span>
                       </div>
                     </div>
@@ -747,21 +829,21 @@ export default function App() {
                 </div>
 
                 <div className="space-y-3 text-xs">
-                  {notifications.length === 0 ? (
+                  {!Array.isArray(notifications) || notifications.length === 0 ? (
                     <p className="text-center text-slate-500 py-6">Your inbox is empty.</p>
                   ) : (
-                    notifications.map((notif) => (
+                    notifications.filter(Boolean).map((notif, idx) => (
                       <div 
-                        key={notif.id}
+                        key={notif?.id || `notif-${idx}`}
                         className={`p-3.5 rounded-2xl border ${
-                          notif.read ? "bg-slate-950/40 border-slate-855" : "bg-slate-950 border-red-500/30 text-slate-100"
+                          notif?.read ? "bg-slate-950/40 border-slate-855" : "bg-slate-950 border-red-500/30 text-slate-100"
                         }`}
                       >
                         <div className="flex justify-between items-start gap-2">
-                          <span className="font-extrabold text-slate-200">{notif.title}</span>
-                          <span className="text-[9px] text-slate-500 font-mono shrink-0">{new Date(notif.createdAt).toLocaleDateString()}</span>
+                          <span className="font-extrabold text-slate-200">{safeString(notif?.title, "Notification")}</span>
+                          <span className="text-[9px] text-slate-500 font-mono shrink-0">{formatSafeDate(notif?.createdAt)}</span>
                         </div>
-                        <p className="text-slate-400 mt-1 leading-relaxed text-[11px]">{notif.message}</p>
+                        <p className="text-slate-400 mt-1 leading-relaxed text-[11px]">{safeString(notif?.message)}</p>
                       </div>
                     ))
                   )}

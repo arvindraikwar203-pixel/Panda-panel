@@ -4,6 +4,7 @@ import { Check, X, Clock, Monitor, Search, User as UserIcon, Ban, Unlock, Wallet
 import { format } from "date-fns";
 import { Navigate } from "react-router-dom";
 import { useAuth } from "../lib/AuthContext";
+import { parseSafeDate, safeNumber, safeString } from "../lib/safeFormat";
 
 export default function Admin() {
   const { user } = useAuth();
@@ -13,12 +14,18 @@ export default function Admin() {
   const [loading, setLoading] = useState(true);
 
   const loadTransactions = () => {
-    fetchApi("/api/admin/transactions").then(setTransactions).finally(() => setLoading(false));
+    fetchApi("/api/admin/transactions")
+      .then((res) => setTransactions(Array.isArray(res) ? res.filter(Boolean) : []))
+      .catch(() => {})
+      .finally(() => setLoading(false));
   };
 
   const loadUsers = () => {
     setLoading(true);
-    fetchApi("/api/admin/users").then(setUsersList).finally(() => setLoading(false));
+    fetchApi("/api/admin/users")
+      .then((res) => setUsersList(Array.isArray(res) ? res.filter(Boolean) : []))
+      .catch(() => {})
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -108,34 +115,36 @@ export default function Admin() {
                   No transactions found.
                 </div>
               ) : (
-                transactions.map(tx => (
-                  <div key={tx.id} className="bg-[#0f111a] border border-white/5 rounded-2xl p-4 flex flex-col gap-3 relative overflow-hidden group">
+                transactions.map((tx, idx) => {
+                  const txDate = parseSafeDate(tx?.createdAt);
+                  return (
+                  <div key={tx?.id || `tx-${idx}`} className="bg-[#0f111a] border border-white/5 rounded-2xl p-4 flex flex-col gap-3 relative overflow-hidden group">
                     {/* Visual Indicator for Status */}
                     <div className={cn("absolute left-0 top-0 bottom-0 w-1", 
-                      tx.status === "pending" ? "bg-yellow-500" : 
-                      tx.status === "approved" ? "bg-emerald-500" : "bg-[#ff204e]"
+                      tx?.status === "pending" ? "bg-yellow-500" : 
+                      tx?.status === "approved" ? "bg-emerald-500" : "bg-[#ff204e]"
                     )}></div>
                     
                     <div className="flex items-start justify-between pl-2">
                       <div>
                         <div className="flex items-center gap-2 mb-1">
                           <span className={cn("text-[9px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider",
-                             tx.type === "deposit" ? "bg-emerald-500/10 text-emerald-500" : "bg-[#ff204e]/10 text-[#ff204e]"
-                          )}>{tx.type}</span>
+                             tx?.type === "deposit" ? "bg-emerald-500/10 text-emerald-500" : "bg-[#ff204e]/10 text-[#ff204e]"
+                          )}>{safeString(tx?.type, "transaction")}</span>
                           <span className={cn("text-[8px] font-bold uppercase tracking-widest",
-                            tx.status === "pending" ? "text-yellow-500" : 
-                            tx.status === "approved" ? "text-emerald-500" : "text-[#ff204e]"
-                          )}>• {tx.status}</span>
+                            tx?.status === "pending" ? "text-yellow-500" : 
+                            tx?.status === "approved" ? "text-emerald-500" : "text-[#ff204e]"
+                          )}>• {safeString(tx?.status, "pending")}</span>
                         </div>
                         <div className="flex items-center gap-1.5 text-gray-400 mt-1.5">
                           <Clock className="w-3 h-3" />
-                          <span className="text-[10px] font-mono tracking-wider">{format(new Date(tx.createdAt), "MMM d, HH:mm")}</span>
+                          <span className="text-[10px] font-mono tracking-wider">{txDate ? format(txDate, "MMM d, HH:mm") : "N/A"}</span>
                         </div>
                       </div>
                       
                       <div className="text-right">
-                        <p className={cn("text-xl font-black tracking-tight", tx.type === "deposit" ? "text-emerald-500" : "text-[#ff204e]")}>
-                          {tx.type === "deposit" ? "+" : "-"}₹{tx.amount.toLocaleString("en-IN")}
+                        <p className={cn("text-xl font-black tracking-tight", tx?.type === "deposit" ? "text-emerald-500" : "text-[#ff204e]")}>
+                          {tx?.type === "deposit" ? "+" : "-"}₹{safeNumber(tx?.amount, 0).toLocaleString("en-IN")}
                         </p>
                       </div>
                     </div>
@@ -144,11 +153,11 @@ export default function Admin() {
                        <div className="flex items-center gap-2">
                          <UserIcon className="w-3 h-3 text-gray-500" />
                          <span className="text-[9px] font-bold text-gray-400 tracking-wider">USER ID:</span>
-                         <span className="text-[10px] font-mono text-white truncate">{tx.userId}</span>
+                         <span className="text-[10px] font-mono text-white truncate">{safeString(tx?.userId, "N/A")}</span>
                        </div>
                     </div>
 
-                    {tx.status === "pending" && (
+                    {tx?.status === "pending" && tx?.id && (
                       <div className="flex gap-2 pl-2 mt-1">
                         <button 
                           onClick={() => handleAction(tx.id, "approve")} 
@@ -165,7 +174,8 @@ export default function Admin() {
                       </div>
                     )}
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </>
@@ -188,24 +198,26 @@ export default function Admin() {
                   No users found.
                 </div>
               ) : (
-                usersList.map(u => (
-                  <div key={u.id} className={cn("bg-[#0f111a] border rounded-2xl p-4 flex flex-col gap-4 relative overflow-hidden group transition-all",
-                    u.isBanned ? "border-[#ff204e]/30 opacity-70" : "border-white/5"
+                usersList.map((u, idx) => {
+                  const joinedDate = parseSafeDate(u?.createdAt);
+                  return (
+                  <div key={u?.id || `usr-${idx}`} className={cn("bg-[#0f111a] border rounded-2xl p-4 flex flex-col gap-4 relative overflow-hidden group transition-all",
+                    u?.isBanned ? "border-[#ff204e]/30 opacity-70" : "border-white/5"
                   )}>
                     <div className={cn("absolute left-0 top-0 bottom-0 w-1", 
-                      u.isBanned ? "bg-[#ff204e]" : "bg-emerald-500"
+                      u?.isBanned ? "bg-[#ff204e]" : "bg-emerald-500"
                     )}></div>
                     
                     <div className="flex items-start justify-between pl-2">
                       <div className="flex-1 min-w-0 pr-4">
                         <div className="flex items-center gap-2 mb-1.5">
-                          <span className="text-[12px] font-black text-white truncate">{u.username || u.email}</span>
-                          {u.role === "admin" && (
+                          <span className="text-[12px] font-black text-white truncate">{safeString(u?.username || u?.email, "User")}</span>
+                          {u?.role === "admin" && (
                             <span className="bg-purple-500/20 text-purple-400 text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider border border-purple-500/20">
                               Admin
                             </span>
                           )}
-                          {u.isBanned && (
+                          {u?.isBanned && (
                             <span className="bg-[#ff204e]/10 text-[#ff204e] text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider border border-[#ff204e]/20">
                               Banned
                             </span>
@@ -213,14 +225,14 @@ export default function Admin() {
                         </div>
                         <div className="flex items-center gap-2 text-gray-500">
                           <UserIcon className="w-3 h-3" />
-                          <span className="text-[9px] font-mono tracking-wider truncate">{u.id}</span>
+                          <span className="text-[9px] font-mono tracking-wider truncate">{safeString(u?.id, "N/A")}</span>
                         </div>
                       </div>
                       
                       <div className="text-right shrink-0">
                         <p className="text-[9px] font-bold text-gray-500 uppercase tracking-widest mb-1">Balance</p>
                         <p className="text-sm font-black text-white tracking-wider">
-                          ₹{u.walletBalance.toLocaleString("en-IN")}
+                          ₹{safeNumber(u?.walletBalance, 0).toLocaleString("en-IN")}
                         </p>
                       </div>
                     </div>
@@ -229,9 +241,9 @@ export default function Admin() {
                     <div className="bg-black/30 rounded-xl p-3 flex flex-col gap-2 border border-white/5 pl-4 ml-2">
                       <div className="flex items-center gap-2">
                         <span className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">Mobile:</span>
-                        <span className="text-[10px] font-mono text-white">{u.mobile || "N/A"}</span>
+                        <span className="text-[10px] font-mono text-white">{u?.mobile || "N/A"}</span>
                       </div>
-                      {u.email && u.email !== u.username && (
+                      {u?.email && u?.email !== u?.username && (
                         <div className="flex items-center gap-2">
                           <span className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">Email:</span>
                           <span className="text-[10px] font-mono text-white truncate">{u.email}</span>
@@ -239,25 +251,25 @@ export default function Admin() {
                       )}
                       <div className="flex items-center gap-2">
                         <span className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">Password:</span>
-                        <span className="text-[10px] font-mono text-[#ff204e] font-bold">{u.password || "N/A"}</span>
+                        <span className="text-[10px] font-mono text-[#ff204e] font-bold">{u?.password || "N/A"}</span>
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between pl-2 mt-2 pt-4 border-t border-white/5">
                       <div className="flex items-center gap-1.5 text-gray-500">
                         <Clock className="w-3 h-3" />
-                        <span className="text-[9px] font-mono tracking-wider">Joined: {format(new Date(u.createdAt), "MMM d, yyyy")}</span>
+                        <span className="text-[9px] font-mono tracking-wider">Joined: {joinedDate ? format(joinedDate, "MMM d, yyyy") : "N/A"}</span>
                       </div>
                       
-                      {u.role !== "admin" && (
+                      {u?.role !== "admin" && u?.id && (
                         <button 
                           onClick={() => handleToggleBan(u.id)} 
                           className={cn("px-4 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all flex items-center gap-1.5",
-                            u.isBanned ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500 hover:text-black" 
+                            u?.isBanned ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 hover:bg-emerald-500 hover:text-black" 
                                        : "bg-[#ff204e]/10 text-[#ff204e] border border-[#ff204e]/30 hover:bg-[#ff204e] hover:text-white"
                           )}
                         >
-                          {u.isBanned ? (
+                          {u?.isBanned ? (
                             <><Unlock className="w-3.5 h-3.5" /> Unban</>
                           ) : (
                             <><Ban className="w-3.5 h-3.5" /> Ban</>
@@ -266,7 +278,8 @@ export default function Admin() {
                       )}
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </>

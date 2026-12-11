@@ -4,6 +4,7 @@ import {
   ArrowLeft, MessageSquare, Plus, CheckCircle2, AlertCircle, RefreshCw, MessageSquarePlus, Send, MessageCircle
 } from "lucide-react";
 import { SupportTicket, SiteSettings } from "../types";
+import { formatSafeDate, safeString } from "../lib/safeFormat";
 
 interface SupportCenterProps {
   settings: SiteSettings;
@@ -31,7 +32,7 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (Array.isArray(data)) {
-        setTickets(data);
+        setTickets(data.filter(Boolean));
       }
     } catch (err) {
       console.error("Error fetching support tickets", err);
@@ -107,7 +108,8 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
     }
   };
 
-  const activeTicket = tickets.find(t => t.id === activeTicketId);
+  const activeTicket = tickets.find(t => t?.id === activeTicketId);
+  const activeReplies = Array.isArray(activeTicket?.replies) ? activeTicket.replies.filter(Boolean) : [];
 
   return (
     <div className="space-y-5">
@@ -147,7 +149,7 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
 
         <div className="flex justify-center text-xs font-bold">
           <a
-            href={settings.telegramSupport}
+            href={safeString(settings?.telegramSupport, "https://t.me")}
             target="_blank"
             rel="noopener noreferrer"
             className="w-full bg-[#05070D] hover:bg-[#05070D]/50 border border-slate-850 text-red-400 py-4 rounded-2xl flex flex-col items-center justify-center gap-2 transition text-center shadow-inner"
@@ -181,26 +183,26 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
               <span className="text-[9px] text-red-500 font-black uppercase tracking-wider block mb-1">My Inquiry</span>
               <p className="leading-relaxed text-[11px] font-bold text-slate-300">{activeTicket.message}</p>
               <span className="text-[9px] text-slate-500 block mt-2 font-mono">
-                {new Date(activeTicket.createdAt).toLocaleDateString()}
+                {formatSafeDate(activeTicket.createdAt)}
               </span>
             </div>
 
             {/* Replies */}
-            {activeTicket.replies.map((reply, index) => (
+            {activeReplies.map((reply, index) => (
               <div 
                 key={index}
                 className={`p-3.5 rounded-2xl max-w-[85%] text-xs ${
-                  reply.sender === "admin"
+                  reply?.sender === "admin"
                     ? "bg-slate-800/40 text-slate-200 ml-auto border border-slate-700/50"
                     : "bg-[#05070D] text-slate-300 border border-slate-800/60"
                 }`}
               >
-                <span className={`text-[9px] font-black uppercase tracking-wider block mb-1.5 ${reply.sender === "admin" ? "text-green-400" : "text-red-500"}`}>
-                  {reply.sender === "admin" ? "Financial Officer" : "My Response"}
+                <span className={`text-[9px] font-black uppercase tracking-wider block mb-1.5 ${reply?.sender === "admin" ? "text-green-400" : "text-red-500"}`}>
+                  {reply?.sender === "admin" ? "Financial Officer" : "My Response"}
                 </span>
-                <p className="leading-relaxed text-[11px]">{reply.message}</p>
+                <p className="leading-relaxed text-[11px]">{safeString(reply?.message)}</p>
                 <span className="text-[9px] text-slate-500 block mt-2 font-mono">
-                  {new Date(reply.createdAt).toLocaleDateString()}
+                  {formatSafeDate(reply?.createdAt)}
                 </span>
               </div>
             ))}
@@ -278,25 +280,25 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
                   No previous tickets logged.
                 </p>
               ) : (
-                tickets.map((t) => (
+                tickets.map((t, idx) => (
                   <button
-                    key={t.id}
-                    onClick={() => setActiveTicketId(t.id)}
+                    key={t?.id || `tkt-${idx}`}
+                    onClick={() => t?.id && setActiveTicketId(t.id)}
                     className="w-full bg-[#05070D]/60 hover:bg-[#05070D] border border-slate-800/80 rounded-2xl p-4 text-left transition flex justify-between items-center"
                   >
                     <div className="space-y-1.5 pr-3">
-                      <div className="font-black text-slate-200 text-xs uppercase tracking-wide">{t.subject}</div>
-                      <p className="text-[10px] text-slate-400 truncate max-w-[200px] font-bold">{t.message}</p>
-                      <div className="text-[9px] text-slate-500 font-mono">{new Date(t.createdAt).toLocaleDateString()}</div>
+                      <div className="font-black text-slate-200 text-xs uppercase tracking-wide">{safeString(t?.subject, "Support Inquiry")}</div>
+                      <p className="text-[10px] text-slate-400 truncate max-w-[200px] font-bold">{safeString(t?.message)}</p>
+                      <div className="text-[9px] text-slate-500 font-mono">{formatSafeDate(t?.createdAt)}</div>
                     </div>
 
                     <div className="text-right shrink-0">
                       <span className={`text-[9px] px-2.5 py-1 rounded-xl border font-black uppercase tracking-wider ${
-                        t.status === "open"
+                        t?.status === "open"
                           ? "bg-red-500/10 text-red-400 border-red-500/20"
                           : "bg-[#0D1425] text-slate-500 border-slate-800"
                       }`}>
-                        {t.status}
+                        {safeString(t?.status, "open")}
                       </span>
                     </div>
                   </button>

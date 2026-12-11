@@ -1,16 +1,24 @@
 // src/lib/firebase.ts
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
 import {
   getDatabase,
   Database,
   ref,
   push,
   set,
+  update,
+  remove,
   get,
   query,
   limitToLast,
+  orderByChild,
+  equalTo,
+  onValue,
+  onDisconnect,
+  serverTimestamp,
+  goOffline,
+  goOnline,
 } from "firebase/database";
 
 import firebaseConfig from "../../firebase-applet-config.json";
@@ -51,7 +59,6 @@ const configWithRtdb = {
 };
 
 export const app = getApps().length === 0 ? initializeApp(configWithRtdb) : getApp();
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -62,8 +69,57 @@ try {
   console.warn("[RTDB] Failed to initialize Firebase Realtime Database:", err);
 }
 
+// Keep active RTDB connections low when browser tab is backgrounded
+if (typeof document !== "undefined" && rtdbInstance) {
+  const activeDb = rtdbInstance;
+  document.addEventListener("visibilitychange", () => {
+    try {
+      if (document.visibilityState === "hidden") {
+        goOffline(activeDb);
+      } else if (document.visibilityState === "visible") {
+        goOnline(activeDb);
+      }
+    } catch {
+      // Ignore RTDB visibility connection toggle errors
+    }
+  });
+}
+
+export function snapshotValToArray<T = Record<string, any>>(snapshot: any): Array<T & { id: string }> {
+  if (!snapshot || typeof snapshot.exists !== "function" || !snapshot.exists()) {
+    return [];
+  }
+  const val = snapshot.val();
+  if (!val || typeof val !== "object") {
+    return [];
+  }
+  return Object.entries(val)
+    .filter(([, entry]) => entry && typeof entry === "object")
+    .map(([key, entry]) => ({
+      ...(entry as T),
+      id: (entry as any).id || key,
+    }));
+}
+
+export const db = rtdbInstance;
 export const rtdb = rtdbInstance;
-export { ref, push, set, get, query, limitToLast };
+export {
+  ref,
+  push,
+  set,
+  update,
+  remove,
+  get,
+  query,
+  limitToLast,
+  orderByChild,
+  equalTo,
+  onValue,
+  onDisconnect,
+  serverTimestamp,
+  goOffline,
+  goOnline,
+};
 
 export const loginWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const logout = () => signOut(auth);

@@ -4,6 +4,7 @@ import { fetchApi, cn } from "../lib/utils";
 import { ArrowDownToLine, ArrowUpFromLine, Clock, Headset, ShieldCheck, Bitcoin, Send, Plus, Users, Smartphone, Download, Settings } from "lucide-react";
 import { Link } from "react-router-dom";
 import { format } from "date-fns";
+import { parseSafeDate, safeNumber, safeString } from "../lib/safeFormat";
 
 function ActionBox({ icon: Icon, label, to }: { icon: any, label: string, to: string }) {
   return (
@@ -19,7 +20,9 @@ export default function Dashboard() {
   const [transactions, setTransactions] = useState<any[]>([]);
 
   useEffect(() => {
-    fetchApi("/api/wallet/transactions").then(setTransactions).catch(() => {});
+    fetchApi("/api/wallet/transactions")
+      .then((res) => setTransactions(Array.isArray(res) ? res.filter(Boolean) : []))
+      .catch(() => {});
   }, []);
 
   return (
@@ -59,7 +62,7 @@ export default function Dashboard() {
           </div>
         </div>
         <div className="text-5xl font-black text-white tracking-tight relative z-10">
-          ₹{user?.walletBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 }) || "0"}
+          ₹{safeNumber(user?.walletBalance, 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}
         </div>
       </div>
 
@@ -143,20 +146,24 @@ export default function Dashboard() {
                <span className="text-[8px] font-bold tracking-widest">REAL-TIME RECORDS</span>
              </div>
              <div className="flex-1 overflow-y-auto hide-scrollbar pr-1 space-y-3.5">
-                {transactions.length > 0 ? transactions.map(tx => (
-                  <div key={tx.id} className="flex justify-between items-center">
+                {transactions.length > 0 ? transactions.map((tx, idx) => {
+                  const txDate = parseSafeDate(tx?.createdAt);
+                  const isDeposit = tx?.type === "deposit";
+                  return (
+                  <div key={tx?.id || `tx-${idx}`} className="flex justify-between items-center">
                      <div>
-                       <p className="text-white text-[10px] font-bold capitalize tracking-wide">{tx.type}</p>
-                       <p className="text-gray-500 text-[8px] font-bold uppercase tracking-widest mt-0.5">{tx.status}</p>
+                       <p className="text-white text-[10px] font-bold capitalize tracking-wide">{safeString(tx?.type, "transaction")}</p>
+                       <p className="text-gray-500 text-[8px] font-bold uppercase tracking-widest mt-0.5">{safeString(tx?.status, "pending")}</p>
                      </div>
                      <div className="text-right">
-                       <p className="text-gray-500 text-[8px] font-mono mb-0.5 tracking-wider">{format(new Date(tx.createdAt), "HH:mm")}</p>
-                       <p className={cn("text-[10px] font-black tracking-wide", tx.type === "deposit" ? "text-emerald-500" : "text-[#ff204e]")}>
-                          {tx.type === "deposit" ? "+" : "-"}₹{tx.amount.toLocaleString("en-IN")}
+                       <p className="text-gray-500 text-[8px] font-mono mb-0.5 tracking-wider">{txDate ? format(txDate, "HH:mm") : "--:--"}</p>
+                       <p className={cn("text-[10px] font-black tracking-wide", isDeposit ? "text-emerald-500" : "text-[#ff204e]")}>
+                          {isDeposit ? "+" : "-"}₹{safeNumber(tx?.amount, 0).toLocaleString("en-IN")}
                        </p>
                      </div>
                   </div>
-                )) : (
+                  );
+                }) : (
                   <p className="text-xs text-gray-600 font-bold text-center mt-4">No records yet.</p>
                 )}
              </div>

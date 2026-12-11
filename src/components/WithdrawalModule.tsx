@@ -4,6 +4,7 @@ import {
   ArrowLeft, CheckCircle2, AlertCircle, RefreshCw, Landmark, Trash2, ArrowUpRight, AlertOctagon
 } from "lucide-react";
 import { SiteSettings, BankAccount, Transaction } from "../types";
+import { formatSafeDate, formatSafeTime, safeNumber, safeString } from "../lib/safeFormat";
 
 interface WithdrawalModuleProps {
   settings: SiteSettings;
@@ -29,8 +30,13 @@ export default function WithdrawalModule({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const safeWalletBalance = safeNumber(walletBalance, 0);
+  const safeMinWithdraw = safeNumber(settings?.minWithdraw, 500);
+
   // Filter withdrawal transactions for local history display
-  const withdrawalHistory = transactions.filter(t => t.type === "withdrawal");
+  const withdrawalHistory = Array.isArray(transactions)
+    ? transactions.filter((t) => t && t.type === "withdrawal")
+    : [];
 
   const fetchBanks = async () => {
     try {
@@ -42,9 +48,9 @@ export default function WithdrawalModule({
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (Array.isArray(data)) {
-        const activeBanks = data.filter(b => b.isActive);
+        const activeBanks = data.filter((b) => b && b.isActive);
         setBanks(activeBanks);
-        if (activeBanks.length > 0) {
+        if (activeBanks.length > 0 && activeBanks[0]?.id) {
           setSelectedBankId(activeBanks[0].id);
         }
       }
@@ -68,12 +74,12 @@ export default function WithdrawalModule({
       return;
     }
 
-    if (amtNum < settings.minWithdraw) {
-      setError(`Minimum withdrawal limit is ₹${settings.minWithdraw}`);
+    if (amtNum < safeMinWithdraw) {
+      setError(`Minimum withdrawal limit is ₹${safeMinWithdraw}`);
       return;
     }
 
-    if (amtNum > walletBalance) {
+    if (amtNum > safeWalletBalance) {
       setError("Insufficient balance in your PANDA PANEL wallet");
       return;
     }
@@ -156,7 +162,7 @@ export default function WithdrawalModule({
         <div className="flex justify-between items-center bg-[#05070D] p-4 rounded-2xl border border-slate-800/60">
           <div>
             <span className="text-[9px] text-slate-500 uppercase font-black tracking-wider block">Available Wallet Balance</span>
-            <span className="text-xl font-black text-white font-mono block mt-1">₹{walletBalance.toLocaleString()}</span>
+            <span className="text-xl font-black text-white font-mono block mt-1">₹{safeWalletBalance.toLocaleString()}</span>
           </div>
           <span className="text-[9px] text-red-500 font-black bg-red-500/10 px-2.5 py-1 rounded-xl uppercase tracking-widest border border-red-500/10">
             Premium Elite
@@ -173,11 +179,11 @@ export default function WithdrawalModule({
                 required
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                placeholder={`Min. ₹${settings.minWithdraw}`}
+                placeholder={`Min. ₹${safeMinWithdraw}`}
                 className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-2xl pl-8 pr-4 py-3 text-base font-black text-red-400 outline-none transition font-mono"
               />
             </div>
-            <p className="text-[9px] text-slate-500 font-bold uppercase tracking-tight mt-1.5">Minimum payout limit: ₹{settings.minWithdraw}. Speed processing active.</p>
+            <p className="text-[9px] text-slate-500 font-bold uppercase tracking-tight mt-1.5">Minimum payout limit: ₹{safeMinWithdraw}. Speed processing active.</p>
           </div>
 
           <div>
@@ -189,7 +195,9 @@ export default function WithdrawalModule({
               </div>
             ) : (
               <div className="space-y-2.5">
-                {banks.map((bank) => (
+                {banks.map((bank) => {
+                  const acctSuffix = safeString(bank?.accountNumber).slice(-4) || "****";
+                  return (
                   <label 
                     key={bank.id}
                     className={`flex items-center justify-between p-3.5 rounded-2xl border cursor-pointer transition-all duration-200 ${
@@ -207,13 +215,14 @@ export default function WithdrawalModule({
                         className="accent-red-500"
                       />
                       <div className="text-left">
-                        <div className="text-xs font-black text-slate-200">{bank.bankName}</div>
-                        <div className="text-[9px] font-mono text-slate-500 mt-1 uppercase">A/C: ****{bank.accountNumber.substring(bank.accountNumber.length - 4)}</div>
+                        <div className="text-xs font-black text-slate-200">{safeString(bank?.bankName, "Bank Account")}</div>
+                        <div className="text-[9px] font-mono text-slate-500 mt-1 uppercase">A/C: ****{acctSuffix}</div>
                       </div>
                     </div>
-                    {bank.upiId && <span className="text-[9px] font-mono bg-[#05070D] border border-slate-800 text-slate-400 px-2 py-0.5 rounded-lg select-all">{bank.upiId}</span>}
+                    {bank?.upiId && <span className="text-[9px] font-mono bg-[#05070D] border border-slate-800 text-slate-400 px-2 py-0.5 rounded-lg select-all">{bank.upiId}</span>}
                   </label>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -238,36 +247,39 @@ export default function WithdrawalModule({
           {withdrawalHistory.length === 0 ? (
             <p className="text-[10px] text-slate-500 uppercase font-bold text-center py-4">No recent payout records found.</p>
           ) : (
-            withdrawalHistory.map((tx) => (
+            withdrawalHistory.map((tx, idx) => {
+              const txAcctSuffix = safeString(tx?.bankDetails?.accountNumber).slice(-4) || "****";
+              return (
               <div 
-                key={tx.id}
+                key={tx?.id || `wtx-${idx}`}
                 className="bg-[#05070D] border border-slate-800/60 rounded-2xl p-3.5 flex justify-between items-center text-xs"
               >
                 <div>
-                  <div className="font-black text-slate-200">₹{tx.amount.toLocaleString()}</div>
+                  <div className="font-black text-slate-200">₹{safeNumber(tx?.amount, 0).toLocaleString()}</div>
                   <div className="text-[9px] text-slate-500 mt-1 font-mono">
-                    {new Date(tx.createdAt).toLocaleDateString()} • {new Date(tx.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {formatSafeDate(tx?.createdAt)} • {formatSafeTime(tx?.createdAt)}
                   </div>
-                  {tx.bankDetails && (
+                  {tx?.bankDetails && (
                     <div className="text-[9px] font-mono text-red-400/80 mt-1 uppercase">
-                      {tx.bankDetails.bankName} (A/C: ****{tx.bankDetails.accountNumber.substring(tx.bankDetails.accountNumber.length - 4)})
+                      {safeString(tx.bankDetails?.bankName, "Bank")} (A/C: ****{txAcctSuffix})
                     </div>
                   )}
                 </div>
 
                 <div className="text-right">
                   <span className={`text-[9px] px-2.5 py-1 rounded-xl border inline-block font-black uppercase tracking-wider ${
-                    tx.status === "approved" 
+                    tx?.status === "approved" 
                       ? "bg-green-500/10 text-green-400 border-green-500/20" 
-                      : tx.status === "pending"
+                      : tx?.status === "pending"
                       ? "bg-red-500/10 text-red-400 border-red-500/20"
                       : "bg-red-500/10 text-red-400 border-red-500/20"
                   }`}>
-                    {tx.status}
+                    {safeString(tx?.status, "pending")}
                   </span>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>

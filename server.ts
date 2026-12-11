@@ -9,6 +9,14 @@ import { users, transactions, bankAccounts, supportTickets, notifications, siteS
 
 const PORT = 3000;
 
+process.on("unhandledRejection", (reason: any) => {
+  console.error("[PROCESS] Unhandled promise rejection:", reason?.message || reason);
+});
+
+process.on("uncaughtException", (err: any) => {
+  console.error("[PROCESS] Uncaught exception:", err?.message || err);
+});
+
 // Define interfaces for persistent storage
 interface User {
   id: string;
@@ -310,7 +318,7 @@ async function logActivity(userId: string, type: string, description: string, me
     });
 
     // 2. Append to local SQLite user's loginHistory & lastActive for Admin Live User Activity cards
-    // without consuming Firestore daily read/write quota on every activity log
+    // without extra RTDB writes on every activity log
     await queries.appendLocalUserActivity(userId, {
       action: type,
       timestamp: new Date().toISOString(),
@@ -406,45 +414,57 @@ async function seedAdmin() {
       };
       await saveUser(adminUser);
       console.log(`[SEED] Admin account created successfully`);
-      // Ensure existing account has admin role and requested password
-      console.log(`[SEED] Found existing account for ${adminUsername}, updating credentials...`);
-      try {
-        await queries.updateUser(user.id, {
-          username: adminUsername,
-          role: "admin",
-          passwordHash: adminPassword,
-          kycStatus: "Approved",
-          mobile: user.mobile || "7054000000"
-        });
-        console.log(`[SEED] Admin credentials updated successfully`);
-      } catch (updErr: any) {
-        console.error(`[SEED ERROR] Failed to update admin ${adminUsername}:`, updErr?.message || updErr);
+    } else {
+      const needsAdminUpdate =
+        user.username !== adminUsername ||
+        user.role !== "admin" ||
+        user.passwordHash !== adminPassword ||
+        user.kycStatus !== "Approved" ||
+        !user.mobile;
+
+      if (needsAdminUpdate) {
+        console.log(`[SEED] Updating credentials for existing ${adminUsername} account...`);
+        try {
+          await queries.updateUser(user.id, {
+            username: adminUsername,
+            role: "admin",
+            passwordHash: adminPassword,
+            kycStatus: "Approved",
+            mobile: user.mobile || "7054000000"
+          });
+          console.log(`[SEED] Admin credentials updated successfully`);
+        } catch (updErr: any) {
+          console.error(`[SEED ERROR] Failed to update admin ${adminUsername}:`, updErr?.message || updErr);
+        }
       }
     }
 
     // Also ensure 'admin' username is correctly configured
     try {
-        const defaultAdmin = await queries.getUserByUsername("admin");
-        if (defaultAdmin) {
-          await queries.updateUser(defaultAdmin.id, {
-            role: "admin",
-            passwordHash: "mayank0909",
-            kycStatus: "Approved"
-          });
-          console.log(`[SEED] Default 'admin' account updated`);
-        }
+      const defaultAdmin = await queries.getUserByUsername("admin");
+      if (
+        defaultAdmin &&
+        (defaultAdmin.role !== "admin" ||
+          defaultAdmin.passwordHash !== "mayank0909" ||
+          defaultAdmin.kycStatus !== "Approved")
+      ) {
+        await queries.updateUser(defaultAdmin.id, {
+          role: "admin",
+          passwordHash: "mayank0909",
+          kycStatus: "Approved"
+        });
+        console.log(`[SEED] Default 'admin' account updated`);
+      }
     } catch (adminErr: any) {
-        console.error("[SEED ERROR] Failed to update default admin:", adminErr?.message || adminErr);
+      console.error("[SEED ERROR] Failed to update default admin:", adminErr?.message || adminErr);
     }
     console.log(`[SEED] Seeding process finished.`);
-  } catch (err) {
-    
+  } catch (err: any) {
     if (err && err.message && err.message.includes("Connection terminated")) {
       console.log("[SEED] Database is sleeping, skipping seed for now...");
     } else {
-      console.error("[SEED ERROR] Failed to seed admin user:", err.message);
+      console.error("[SEED ERROR] Failed to seed admin user:", err?.message || err);
     }
-
   }
 }
 
@@ -463,41 +483,31 @@ async function startServer() {
     };
   };
 
-  // Seed admin user before routes
-  await seedAdmin();
   app.use(express.json({ limit: "10mb" }));
 
   // Health Check & DB Status
   app.get("/api/health", catchAsync(async (req, res) => {
     let connectionSuccess = false;
-    let connError: any = null;
-    let select1Result: any = null;
-    let currentDbAndSchema: any = null;
-    let usersTableExists: any = null;
-    let physicalUsersColumns: any = null;
+    let connError: string | null = null;
+    try {
+      const settings = await queries.getSiteSettings();
+      connectionSuccess = !!settings;
+    } catch (err: any) {
+      connError = err?.message || "RTDB check failed";
+    }
 
-    
     res.json({
       status: "ok",
-      dbType: "Cloud SQL",
+      dbType: "Firebase Realtime Database",
+      databaseURL: queries.resolvedDatabaseURL,
       connectionSuccess,
-      selectedSocketPath: null,
-      socketPathExists: false,
-      actualSocketFileExists: false,
-      cloudsqlAppDirListing: null,
-      instanceDirListing: null,
-      select1Result: null,
-      currentDbAndSchema: null,
-      usersTableExists: true,
-      physicalUsersColumns: null,
-      error: null,
+      error: connError,
       environment: {
         K_SERVICE: process.env.K_SERVICE || null,
         K_REVISION: process.env.K_REVISION || null,
         NODE_ENV: process.env.NODE_ENV || null
       },
-      timestamp: new Date().toISOString(),
-      buildTag: "v1.0.6-dir-listings"
+      timestamp: new Date().toISOString()
     });
   }));
 
@@ -571,7 +581,7 @@ async function startServer() {
 
   app.use(checkBannedMiddleware);
 
-  // Attempt to delete banned account (Sahil) from Firestore/SQLite as soon as database connection or quota is available
+  // Attempt to delete banned account (Sahil) from RTDB/SQLite if still present
   const attemptBannedAccountDeletion = async () => {
     try {
       const targetUserId = "user-1785072580903";
@@ -623,15 +633,16 @@ async function startServer() {
     const u = await queries.getUserById(token);
     if (!u) return null;
 
-    // Throttle Last Active updates to once per minute (or if they are offline)
-    // to prevent heavy concurrent database writes and locking issues.
-    const lastActiveTime = u.lastActive ? new Date(u.lastActive).getTime() : 0;
+    // Throttle Last Active updates to once every 60 seconds (or if offline) via RTDB + SQLite
+    // to minimize redundant writes.
+    const lastActiveDate = u.lastActive ? ((u.lastActive instanceof Date) ? u.lastActive : new Date(u.lastActive)) : null;
+    let lastActiveTime = lastActiveDate && !isNaN(lastActiveDate.getTime()) ? lastActiveDate.getTime() : 0;
+    if (lastActiveDate && !isNaN(lastActiveTime) && lastActiveDate.getFullYear() > 3000) {
+      lastActiveTime = Math.floor(lastActiveTime / 1000);
+    }
     const nowTime = Date.now();
     if (nowTime - lastActiveTime > 60000 || !u.isOnline) {
-      queries.updateUser(u.id, {
-        lastActive: new Date(),
-        isOnline: true
-      }).catch(err => {
+      queries.updateUserPresence(u.id, true).catch(err => {
         console.error("[SESSION WARNING] Failed to update user active status:", err?.message || err);
       });
     }
@@ -796,6 +807,9 @@ async function startServer() {
         device: userAgent,
         action: "LOGIN"
       });
+      if (updatedHistory.length > 25) {
+        updatedHistory = updatedHistory.slice(-25);
+      }
 
       try {
         await queries.updateUser(user.id, {
@@ -806,6 +820,7 @@ async function startServer() {
           device: userAgent,
           loginHistory: updatedHistory
         });
+        await queries.updateUserPresence(user.id, true);
       } catch (updateErr: any) {
         console.error("[LOGIN WARNING] Failed to update user online status:", updateErr?.message || updateErr);
       }
@@ -884,9 +899,17 @@ async function startServer() {
         device: userAgent,
         action: "LOGOUT"
       });
+      if (updatedHistory.length > 25) {
+        updatedHistory = updatedHistory.slice(-25);
+      }
       user.loginHistory = updatedHistory;
 
-      await saveUser(user);
+      await queries.updateUser(user.id, {
+        isOnline: false,
+        lastActive: new Date(nowIso),
+        loginHistory: updatedHistory
+      });
+      await queries.updateUserPresence(user.id, false);
       await logActivity(user.id, "LOGOUT", "Logged out of the system", { ip: clientIp, device: userAgent });
 
       // Dedicated Login History Table
@@ -941,7 +964,7 @@ async function startServer() {
     if (!user) return res.status(401).json({ error: "Unauthorized" });
 
     user.kycStatus = "Pending";
-    await saveUser(user);
+    await queries.updateUser(user.id, { kycStatus: "Pending" });
     await logActivity(user.id, "PROFILE_UPDATE", "Submitted KYC documents for verification and approval", { previousStatus: "Not Submitted", newStatus: "Pending" });
     res.json({ success: true, user });
   }));
@@ -956,7 +979,7 @@ async function startServer() {
       return res.status(400).json({ error: "Current password does not match" });
     }
     user.passwordHash = newPassword;
-    await saveUser(user);
+    await queries.updateUser(user.id, { passwordHash: newPassword });
     await logActivity(user.id, "SECURITY_UPDATE", "Updated user password safely", { action: "password_change" });
     res.json({ success: true });
   }));
@@ -1407,38 +1430,43 @@ async function startServer() {
   });
 
   app.get("/api/admin/dashboard-stats", verifyAdmin, catchAsync(async (req, res) => {
-    const [usersList, transactionsList, ticketsList] = await Promise.all([
+    const [usersList, transactionsList, ticketsList, presenceMap] = await Promise.all([
       queries.getUsers(),
       queries.getTransactions(),
-      queries.getSupportTickets("all")
+      queries.getSupportTickets("all"),
+      queries.getAllPresenceMap()
     ]);
 
-      const totalUsers = usersList.filter(u => u.role !== "admin").length;
-      const activeUsers = usersList.filter(u => parseFloat(u.walletBalance || "0") > 0).length;
+      const totalUsers = usersList.filter(u => u && u.role !== "admin").length;
+      const activeUsers = usersList.filter(u => u && parseFloat(u.walletBalance || "0") > 0).length;
       const onlineUsers = usersList.filter(u => {
-        const lastActiveDate = u.lastActive ? ((u.lastActive instanceof Date) ? u.lastActive : new Date(u.lastActive)) : null;
-        let lastActiveMs = lastActiveDate ? lastActiveDate.getTime() : 0;
+        if (!u) return false;
+        const p = presenceMap?.[u.id];
+        const rawLastActive = p?.lastActive ?? u.lastActive;
+        const isOnlineFlag = p?.isOnline !== undefined ? !!p.isOnline : !!u.isOnline;
+        const lastActiveDate = rawLastActive ? ((rawLastActive instanceof Date) ? rawLastActive : new Date(rawLastActive)) : null;
+        let lastActiveMs = lastActiveDate && !isNaN(lastActiveDate.getTime()) ? lastActiveDate.getTime() : 0;
         if (lastActiveDate && !isNaN(lastActiveMs) && lastActiveDate.getFullYear() > 3000) {
           lastActiveMs = Math.floor(lastActiveMs / 1000);
         }
-        return u.isOnline && (Date.now() - lastActiveMs < 60000);
+        return isOnlineFlag && (Date.now() - lastActiveMs < 90000);
       }).length;
       
-      const approvedDeposits = transactionsList.filter(t => t.type === "deposit" && t.status === "approved");
+      const approvedDeposits = transactionsList.filter(t => t && t.type === "deposit" && t.status === "approved");
       const totalDepositAmt = approvedDeposits.reduce((acc, curr) => acc + parseFloat(curr.amount || "0"), 0);
 
-      const approvedWithdrawals = transactionsList.filter(t => t.type === "withdrawal" && t.status === "approved");
+      const approvedWithdrawals = transactionsList.filter(t => t && t.type === "withdrawal" && t.status === "approved");
       const totalWithdrawAmt = approvedWithdrawals.reduce((acc, curr) => acc + parseFloat(curr.amount || "0"), 0);
 
-      const pendingDeposits = transactionsList.filter(t => t.type === "deposit" && t.status === "pending");
-      const pendingWithdrawals = transactionsList.filter(t => t.type === "withdrawal" && t.status === "pending");
-      const pendingUsdt = transactionsList.filter(t => (t.type === "usdt_buy" || t.type === "usdt_sell") && t.status === "pending");
+      const pendingDeposits = transactionsList.filter(t => t && t.type === "deposit" && t.status === "pending");
+      const pendingWithdrawals = transactionsList.filter(t => t && t.type === "withdrawal" && t.status === "pending");
+      const pendingUsdt = transactionsList.filter(t => t && (t.type === "usdt_buy" || t.type === "usdt_sell") && t.status === "pending");
 
-      const tickets = ticketsList.filter(t => t.status === "open").length;
+      const tickets = ticketsList.filter(t => t && t.status === "open").length;
 
       // Ensure all pending transactions are ALWAYS returned so they are never cut off from the admin tabs, plus up to 150 recent completed ones
-      const pendingTxs = transactionsList.filter(t => t.status === "pending");
-      const completedTxs = transactionsList.filter(t => t.status !== "pending");
+      const pendingTxs = transactionsList.filter(t => t && t.status === "pending");
+      const completedTxs = transactionsList.filter(t => t && t.status !== "pending");
       const combinedTxs = [
         ...pendingTxs,
         ...completedTxs.slice(0, 150)
@@ -1459,19 +1487,28 @@ async function startServer() {
   }));
 
   app.get("/api/admin/users", verifyAdmin, catchAsync(async (req, res) => {
-    const [usersList, bankAccountsList, transactionsList] = await Promise.all([
+    const [usersList, bankAccountsList, transactionsList, presenceMap] = await Promise.all([
       queries.getUsers(),
       queries.getBankAccounts("all"),
-      queries.getTransactions()
+      queries.getTransactions(),
+      queries.getAllPresenceMap()
     ]);
 
       const enrichedUsers = usersList
-        .filter(u => u.role !== "admin")
+        .filter(u => u && u.role !== "admin")
         .map(u => {
-          const userBanks = bankAccountsList.filter((b: any) => b.userId === u.id);
-          const userTxs = transactionsList.filter(t => t.userId === u.id);
+          const p = presenceMap?.[u.id];
+          const mergedUser = p
+            ? {
+                ...u,
+                isOnline: p.isOnline !== undefined ? !!p.isOnline : u.isOnline,
+                lastActive: p.lastActive ?? u.lastActive,
+              }
+            : u;
+          const userBanks = bankAccountsList.filter((b: any) => b && b.userId === u.id);
+          const userTxs = transactionsList.filter(t => t && t.userId === u.id);
           return {
-            ...mapUser(u),
+            ...mapUser(mergedUser),
             passwordHash: u.passwordHash,
             bankAccounts: userBanks,
             transactionCount: userTxs.length,
@@ -1882,6 +1919,15 @@ async function startServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[PANDA PANEL Backend] Server running on http://localhost:${PORT}`);
+    setTimeout(() => {
+      queries.hydrateSQLiteFromBackupIfEmpty()
+        .catch(() => {})
+        .finally(() => {
+          seedAdmin().catch((err) => {
+            console.error("[SEED ERROR] Background admin seed failed:", err?.message || err);
+          });
+        });
+    }, 200);
   });
 }
 

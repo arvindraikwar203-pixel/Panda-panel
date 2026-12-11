@@ -5,6 +5,7 @@ import {
   Wallet, TrendingUp, TrendingDown, Send, ShieldCheck
 } from "lucide-react";
 import { User, SiteSettings } from "../types";
+import { safeNumber, safeString } from "../lib/safeFormat";
 
 interface CryptoModuleProps {
   user: User;
@@ -27,14 +28,16 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
   const [success, setSuccess] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const sellRate = fundType === "Clean Fund Rate" ? (settings.cleanFundRate || 92.5) :
-                   fundType === "Stock Fund Rate" ? (settings.stockFundRate || 88.0) :
-                   fundType === "Rat Fund Rate" ? (settings.ratFundRate || 85.0) :
-                   (settings.usdtSellRate || 88.0);
+  const sellRate = fundType === "Clean Fund Rate" ? (safeNumber(settings?.cleanFundRate, 92.5) || 92.5) :
+                   fundType === "Stock Fund Rate" ? (safeNumber(settings?.stockFundRate, 88.0) || 88.0) :
+                   fundType === "Rat Fund Rate" ? (safeNumber(settings?.ratFundRate, 85.0) || 85.0) :
+                   (safeNumber(settings?.usdtSellRate, 88.0) || 88.0);
 
   const inrAmount = usdtAmount ? (Number(usdtAmount) * sellRate).toFixed(2) : "0.00";
+  const safeWalletAddress = safeString(settings?.usdtWalletAddress, "Not configured");
 
   const handleCopy = () => {
+    if (!settings?.usdtWalletAddress) return;
     navigator.clipboard.writeText(settings.usdtWalletAddress);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -132,7 +135,7 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
           </div>
           <div className="text-right">
             <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider">WALLET BALANCE</span>
-            <div className="text-sm font-mono font-black text-slate-200 mt-0.5">₹{user.walletBalance.toLocaleString()}</div>
+            <div className="text-sm font-mono font-black text-slate-200 mt-0.5">₹{safeNumber(user?.walletBalance, 0).toLocaleString()}</div>
           </div>
         </div>
 
@@ -147,9 +150,9 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
               onChange={(e) => setFundType(e.target.value)}
               className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-3 text-xs font-black text-slate-200 outline-none transition"
             >
-              <option value="Clean Fund Rate">Clean Fund (₹{settings.cleanFundRate || 92.5})</option>
-              <option value="Stock Fund Rate">Stock Fund (₹{settings.stockFundRate || 88.0})</option>
-              <option value="Rat Fund Rate">Rat Fund (₹{settings.ratFundRate || 85.0})</option>
+              <option value="Clean Fund Rate">Clean Fund (₹{settings?.cleanFundRate || 92.5})</option>
+              <option value="Stock Fund Rate">Stock Fund (₹{settings?.stockFundRate || 88.0})</option>
+              <option value="Rat Fund Rate">Rat Fund (₹{settings?.ratFundRate || 85.0})</option>
             </select>
           </div>
 
@@ -235,7 +238,7 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
               <span className="text-[10px] font-black text-red-500 uppercase tracking-wider block">Escrow TRC20 Wallet Address</span>
               <p className="text-[9px] text-slate-500 font-bold uppercase tracking-tight">Send USDT to this verified company address only</p>
               <div className="flex items-center justify-between bg-[#05070D] border border-slate-800/60 rounded-xl p-3">
-                <span className="font-mono text-[10px] font-bold text-slate-200 truncate pr-4 select-all">{settings.usdtWalletAddress}</span>
+                <span className="font-mono text-[10px] font-bold text-slate-200 truncate pr-4 select-all">{safeWalletAddress}</span>
                 <button
                   type="button"
                   onClick={handleCopy}

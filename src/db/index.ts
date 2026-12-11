@@ -80,6 +80,11 @@ export function checkAndHealDatabase(err: any): boolean {
 // Perform instant database integrity health check on server startup
 try {
   sqlite.prepare("SELECT 1").get();
+  sqlite.exec(`
+    DROP INDEX IF EXISTS users_username_unique;
+    DROP INDEX IF EXISTS users_mobile_unique;
+    DROP INDEX IF EXISTS users_referral_code_unique;
+  `);
 } catch (err: any) {
   checkAndHealDatabase(err);
 }

@@ -1,4 +1,17 @@
 import { apiFetch } from "../lib/api";
+import { rtdb, ref, get } from "../lib/firebase";
+import {
+  formatSafeDate,
+  formatSafeTime,
+  formatSafeDateTime,
+  getSafeTimestamp,
+  resolvePresenceOnline,
+  resolveLastActive,
+  safeInitials,
+  safeIdPreview,
+  safeNumber,
+  safeString,
+} from "../lib/safeFormat";
 import React, { useState, useEffect, useRef } from "react";
 import { 
   ArrowLeft, Shield, Users, ArrowDownCircle, ArrowUpCircle, MessageSquare, 
@@ -92,6 +105,18 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
   const [withdrawalSearch, setWithdrawalSearch] = useState("");
   const [creditAmount, setCreditAmount] = useState<{ [userId: string]: string }>({});
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
+  const [presenceMap, setPresenceMap] = useState<Record<string, any>>({});
+
+  const fetchPresence = async () => {
+    if (!rtdb) return;
+    try {
+      const snapshot = await get(ref(rtdb, "presence"));
+      const val = snapshot?.exists() ? snapshot.val() : null;
+      setPresenceMap(val && typeof val === "object" ? val : {});
+    } catch (err: any) {
+      console.warn("[RTDB PRESENCE] Failed to read presence:", err?.message || err);
+    }
+  };
 
   const handleRefreshAll = () => {
     setLoading(true);
@@ -100,23 +125,28 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
       fetchDashboardStats(),
       fetchUsers(),
       fetchTickets(),
-      fetchSettings()
+      fetchSettings(),
+      fetchPresence()
     ]).finally(() => {
       setTimeout(() => setLoading(false), 600);
     });
   };
 
-  // Live Activity Polling
+  // Live Activity Polling using one-shot RTDB get() calls
   useEffect(() => {
     handleRefreshAll();
     
-    // Auto-refresh every 5 seconds for hyper-live activity
+    // Auto-refresh every 30 seconds while tab is visible to keep RTDB connections low
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
       setLastRefreshed(new Date());
       fetchDashboardStats();
       fetchUsers();
       fetchTickets();
-    }, 5000);
+      fetchPresence();
+    }, 30000);
 
     return () => clearInterval(interval);
   }, [token]);
@@ -211,10 +241,15 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
-      setStats(current => {
-        if (current) setPrevStats(current);
-        return data;
-      });
+      if (data && typeof data === "object" && !data.error) {
+        setStats(current => {
+          if (current) setPrevStats(current);
+          return {
+            ...data,
+            transactions: Array.isArray(data.transactions) ? data.transactions.filter(Boolean) : []
+          };
+        });
+      }
     } catch (err) {
       console.error("Error loading admin statistics", err);
     }
@@ -230,7 +265,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (Array.isArray(data)) {
-        setUsers(data);
+        setUsers(data.filter(Boolean));
       }
     } catch (err) {
       console.error("Error loading admin users", err);
@@ -581,35 +616,40 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
     }
   };
 
-  // Helper arrays for lists and balances
-  const totalClientBalance = (users || []).reduce((sum, u) => sum + (Number(u.walletBalance) || 0), 0);
-  const totalClientEarnings = (users || []).reduce((sum, u) => sum + (Number(u.totalEarnings) || 0), 0);
-  const totalReferralIncome = (users || []).reduce((sum, u) => sum + (Number((u as any).referralIncome) || 0), 0);
-  
-  const pendingDepositsList = stats?.transactions.filter(t => t.type === "deposit" && t.status === "pending") || [];
-  const allWithdrawalsList = stats?.transactions.filter(t => t.type === "withdrawal") || [];
-  const approvedWithdrawalsList = allWithdrawalsList.filter(t => t.status === "approved");
-  const rejectedWithdrawalsList = allWithdrawalsList.filter(t => t.status === "rejected");
-  const pendingWithdrawalsList = allWithdrawalsList.filter(t => t.status === "pending");
-  const pendingUsdtList = stats?.transactions.filter(t => (t.type === "usdt_buy" || t.type === "usdt_sell") && t.status === "pending") || [];
-  const allHistoryList = stats?.transactions || [];
+  // Helper arrays for lists and balances (all null-safe)
+  const safeUsers = Array.isArray(users) ? users.filter((u): u is User => Boolean(u && typeof u === "object")) : [];
+  const safeTickets = Array.isArray(tickets) ? tickets.filter((t): t is SupportTicket => Boolean(t && typeof t === "object")) : [];
+  const safeTransactions = Array.isArray(stats?.transactions) ? stats.transactions.filter((t): t is Transaction => Boolean(t && typeof t === "object")) : [];
+
+  const totalClientBalance = safeUsers.reduce((sum, u) => sum + safeNumber(u?.walletBalance, 0), 0);
+  const totalClientEarnings = safeUsers.reduce((sum, u) => sum + safeNumber(u?.totalEarnings, 0), 0);
+  const totalReferralIncome = safeUsers.reduce((sum, u) => sum + safeNumber((u as any)?.referralIncome, 0), 0);
+  const liveOnlineCount = safeUsers.filter(u => resolvePresenceOnline(u, presenceMap?.[u?.id])).length || safeNumber(stats?.onlineUsers, 0);
+
+  const pendingDepositsList = safeTransactions.filter(t => t?.type === "deposit" && t?.status === "pending");
+  const allWithdrawalsList = safeTransactions.filter(t => t?.type === "withdrawal");
+  const approvedWithdrawalsList = allWithdrawalsList.filter(t => t?.status === "approved");
+  const rejectedWithdrawalsList = allWithdrawalsList.filter(t => t?.status === "rejected");
+  const pendingWithdrawalsList = allWithdrawalsList.filter(t => t?.status === "pending");
+  const pendingUsdtList = safeTransactions.filter(t => (t?.type === "usdt_buy" || t?.type === "usdt_sell") && t?.status === "pending");
+  const allHistoryList = safeTransactions;
 
   const filteredWithdrawals = allWithdrawalsList.filter(tx => {
-    const matchesFilter = withdrawalFilter === "all" || tx.status === withdrawalFilter;
+    const matchesFilter = withdrawalFilter === "all" || tx?.status === withdrawalFilter;
     const query = withdrawalSearch.trim().toLowerCase();
     const matchesSearch = !query || 
-      tx.username?.toLowerCase().includes(query) ||
-      tx.amount?.toString().includes(query) ||
-      tx.bankDetails?.bankName?.toLowerCase().includes(query) ||
-      tx.bankDetails?.holderName?.toLowerCase().includes(query) ||
-      tx.bankDetails?.accountNumber?.includes(query) ||
-      tx.bankDetails?.upiId?.toLowerCase().includes(query) ||
-      tx.utr?.toLowerCase().includes(query) ||
-      tx.id?.toLowerCase().includes(query);
+      safeString(tx?.username).toLowerCase().includes(query) ||
+      safeString(tx?.amount).includes(query) ||
+      safeString(tx?.bankDetails?.bankName).toLowerCase().includes(query) ||
+      safeString(tx?.bankDetails?.holderName).toLowerCase().includes(query) ||
+      safeString(tx?.bankDetails?.accountNumber).includes(query) ||
+      safeString(tx?.bankDetails?.upiId).toLowerCase().includes(query) ||
+      safeString(tx?.utr).toLowerCase().includes(query) ||
+      safeString(tx?.id).toLowerCase().includes(query);
     return matchesFilter && matchesSearch;
   });
 
-  const activeTicket = tickets.find(t => t.id === activeTicketId);
+  const activeTicket = safeTickets.find(t => t?.id === activeTicketId);
 
   return (
     <div className="space-y-5">
@@ -631,7 +671,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                   <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">PANDA PANEL CONTROL</h2>
                 </div>
                 <p className="text-[10px] text-slate-400 mt-0.5 font-bold uppercase flex items-center gap-1.5">
-                  Executive Admin Portal &bull; Updated {lastRefreshed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  Executive Admin Portal &bull; Updated {formatSafeTime(lastRefreshed, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                 </p>
               </div>
             </div>
@@ -695,7 +735,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
             tab === "users" ? "bg-gradient-to-r from-red-500 to-rose-600 text-white shadow-lg shadow-red-500/10" : "text-slate-400 hover:text-slate-200"
           }`}
         >
-          User DB ({users.length})
+          User DB ({safeUsers.length})
         </button>
         <button
           onClick={() => setTab("activity")}
@@ -713,9 +753,9 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
           }`}
         >
           <span>Support Tickets</span>
-          {tickets.filter(t => t.status === "open").length > 0 && (
+          {safeTickets.filter(t => t?.status === "open").length > 0 && (
             <span className="bg-white text-red-600 text-[10px] font-black px-1.5 py-0.2 rounded-full">
-              {tickets.filter(t => t.status === "open").length}
+              {safeTickets.filter(t => t?.status === "open").length}
             </span>
           )}
         </button>
@@ -746,19 +786,19 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
               <div>
                 <div className="flex justify-between items-start">
                   <span className="text-slate-400 font-extrabold uppercase tracking-wider text-[9px] block">Registered Clients</span>
-                  {stats && prevStats && <TrendIndicator current={stats.totalUsers} previous={prevStats.totalUsers} />}
+                  {stats && prevStats && <TrendIndicator current={safeNumber(stats.totalUsers)} previous={safeNumber(prevStats.totalUsers)} />}
                 </div>
                 <div className="flex items-center justify-between mt-2">
                   <span className="text-2xl font-black text-white font-mono">
-                    <CountUpStat value={stats?.totalUsers || users.length || 0} />
+                    <CountUpStat value={safeNumber(stats?.totalUsers, safeUsers.length)} />
                   </span>
                   <div className="flex flex-col items-end">
                     <span className="text-[10px] text-green-400 font-black flex items-center gap-1 bg-green-500/10 border border-green-500/20 px-2 py-0.5 rounded-lg">
                       <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
-                      {stats?.onlineUsers || 0} ONLINE
+                      {liveOnlineCount} ONLINE
                     </span>
                     <span className="text-[8px] text-slate-500 font-bold mt-1 uppercase">
-                      {Math.max(0, (stats?.totalUsers || users.length || 0) - (stats?.onlineUsers || 0))} OFFLINE
+                      {Math.max(0, (safeNumber(stats?.totalUsers, safeUsers.length)) - liveOnlineCount)} OFFLINE
                     </span>
                   </div>
                 </div>
@@ -888,17 +928,17 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
             </div>
 
             <div className="space-y-2 max-h-[250px] overflow-y-auto pr-1 text-xs">
-              {stats?.transactions.slice(0, 15).map((tx) => (
-                <div key={tx.id} className="bg-[#05070D] border border-slate-800/40 rounded-xl p-3 flex justify-between items-center">
+              {safeTransactions.slice(0, 15).map((tx, idx) => (
+                <div key={tx?.id || `dash-tx-${idx}`} className="bg-[#05070D] border border-slate-800/40 rounded-xl p-3 flex justify-between items-center">
                   <div>
-                    <div className="font-extrabold text-slate-200 text-[11px]">{tx.username} &bull; <span className="capitalize text-slate-400 font-bold">{tx.type}</span></div>
-                    <div className="text-[9px] text-slate-500 font-mono mt-0.5">ID: {tx.id.substring(0, 8)} &bull; {new Date(tx.createdAt).toLocaleDateString()}</div>
+                    <div className="font-extrabold text-slate-200 text-[11px]">{safeString(tx?.username, "User")} &bull; <span className="capitalize text-slate-400 font-bold">{safeString(tx?.type, "tx")}</span></div>
+                    <div className="text-[9px] text-slate-500 font-mono mt-0.5">ID: {safeIdPreview(tx?.id, 8)} &bull; {formatSafeDate(tx?.createdAt)}</div>
                   </div>
                   <div className="text-right">
-                    <span className="font-black text-slate-100 font-mono block text-xs">₹{(Number(tx.amount) || 0).toLocaleString()}</span>
+                    <span className="font-black text-slate-100 font-mono block text-xs">₹{safeNumber(tx?.amount, 0).toLocaleString()}</span>
                     <span className={`text-[8px] px-2 py-0.2 rounded-full border mt-1 inline-block font-black uppercase tracking-wider ${
-                      tx.status === "approved" ? "bg-green-500/10 text-green-400 border-green-500/20" : tx.status === "pending" ? "bg-red-500/10 text-red-400 border-red-500/20" : "bg-red-500/10 text-red-400 border-red-500/20"
-                    }`}>{tx.status}</span>
+                      tx?.status === "approved" ? "bg-green-500/10 text-green-400 border-green-500/20" : "bg-red-500/10 text-red-400 border-red-500/20"
+                    }`}>{safeString(tx?.status, "pending")}</span>
                   </div>
                 </div>
               ))}
@@ -916,16 +956,16 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
               No deposit requests awaiting review. Excellent efficiency!
             </div>
           ) : (
-            pendingDepositsList.map((tx) => (
-              <div key={tx.id} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-4 shadow-xl">
+            pendingDepositsList.map((tx, idx) => (
+              <div key={tx?.id || `dep-${idx}`} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-4 shadow-xl">
                 <div className="flex justify-between items-start text-xs border-b border-slate-800/60 pb-3">
                   <div>
-                    <div className="font-black text-slate-100 text-sm">₹{(Number(tx.amount) || 0).toLocaleString()}</div>
-                    <span className="text-[10px] text-slate-400 block mt-1 uppercase font-bold">Submitted by <strong className="text-red-500 font-black">{tx.username}</strong></span>
+                    <div className="font-black text-slate-100 text-sm">₹{safeNumber(tx?.amount, 0).toLocaleString()}</div>
+                    <span className="text-[10px] text-slate-400 block mt-1 uppercase font-bold">Submitted by <strong className="text-red-500 font-black">{safeString(tx?.username, "User")}</strong></span>
                   </div>
                   <div className="text-right">
-                    <span className="text-[9px] font-mono font-black uppercase tracking-wider bg-[#05070D] border border-slate-800 px-2.5 py-1 text-slate-400 rounded-lg">{tx.method || "UPI Gateway"}</span>
-                    <span className="text-[9px] block text-slate-500 mt-1.5 font-mono">{new Date(tx.createdAt).toLocaleString()}</span>
+                    <span className="text-[9px] font-mono font-black uppercase tracking-wider bg-[#05070D] border border-slate-800 px-2.5 py-1 text-slate-400 rounded-lg">{tx?.method || "UPI Gateway"}</span>
+                    <span className="text-[9px] block text-slate-500 mt-1.5 font-mono">{formatSafeDateTime(tx?.createdAt)}</span>
                   </div>
                 </div>
 
@@ -1115,7 +1155,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                         {tx.status === "approved" ? "PAID / CLEARED" : tx.status === "rejected" ? "REJECTED" : "AWAITING CLEARANCE"}
                       </span>
                       <span className="text-[9px] block text-slate-500 font-mono">
-                        {new Date(tx.createdAt).toLocaleString()}
+                        {formatSafeDateTime(tx?.createdAt)}
                       </span>
                     </div>
                   </div>
@@ -1195,7 +1235,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <h3 className="text-[10px] font-black uppercase text-red-500 tracking-wider">
-              Client Database ({users.length}) <span className="text-[10px] text-slate-500 font-bold normal-case font-mono">({users.length} Accounts)</span>
+              Client Database ({safeUsers.length}) <span className="text-[10px] text-slate-500 font-bold normal-case font-mono">({safeUsers.length} Accounts)</span>
             </h3>
             <div className="relative w-full sm:w-64">
               <input
@@ -1209,19 +1249,24 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
           </div>
 
           <div className="space-y-3">
-            {users
-              .filter(u => 
-                u.username.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                u.mobile.includes(searchQuery)
-              )
-              .map((u) => {
-                const isUserOnline = u.isOnline;
+            {safeUsers
+              .filter(u => {
+                const q = searchQuery.toLowerCase();
                 return (
-                <div key={u.id} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-3 shadow-xl">
+                  safeString(u?.username).toLowerCase().includes(q) ||
+                  safeString(u?.mobile).includes(searchQuery)
+                );
+              })
+              .map((u, idx) => {
+                const pData = u?.id ? presenceMap?.[u.id] : null;
+                const isUserOnline = resolvePresenceOnline(u, pData);
+                const resolvedLastActive = resolveLastActive(u, pData);
+                return (
+                <div key={u?.id || `user-${idx}`} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-3 shadow-xl">
                   <div className="flex justify-between items-start text-xs border-b border-slate-800 pb-2.5">
                     <div>
                       <div className="font-black text-slate-100 text-sm flex flex-wrap items-center gap-2">
-                        <span>{u.username}</span> 
+                        <span>{safeString(u?.username, "User")}</span> 
                         {isUserOnline ? (
                           <span className="flex items-center gap-1 text-[8px] text-green-400 bg-green-500/10 px-2 py-0.5 rounded-full border border-green-500/20 font-black">
                             <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" /> ONLINE
@@ -1229,29 +1274,29 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                         ) : (
                           <span className="text-[8px] text-slate-500 bg-[#05070D] px-2 py-0.5 rounded-full font-black">OFFLINE</span>
                         )}
-                        <span className="text-[10px] text-slate-500 font-mono font-bold">UID: <span className="select-all">{u.id.substring(0, 10)}...</span></span>
+                        <span className="text-[10px] text-slate-500 font-mono font-bold">UID: <span className="select-all">{safeIdPreview(u?.id, 10)}...</span></span>
                       </div>
                       <div className="text-[10px] text-slate-400 mt-1.5 space-y-1">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                           <span className="flex items-center gap-1 bg-red-500/10 text-red-400 px-2.5 py-0.5 rounded-lg border border-red-500/20 text-[9px] font-black uppercase tracking-wider">
-                            PASSWORD: {u.passwordHash || "N/A"}
+                            PASSWORD: {safeString(u?.passwordHash, "N/A") || "N/A"}
                           </span>
-                          <span className="font-mono">Joined: {new Date(u.createdAt).toLocaleDateString()}</span>
+                          <span className="font-mono">Joined: {formatSafeDate(u?.createdAt)}</span>
                         </div>
-                        {u.lastLogin ? (
-                          <div className="text-[9px] text-green-400 font-bold uppercase tracking-wider">• Last Login: {new Date(u.lastLogin).toLocaleString()}</div>
-                        ) : u.lastActive ? (
-                          <div className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">• Last Active: {new Date(u.lastActive).toLocaleString()}</div>
+                        {u?.lastLogin ? (
+                          <div className="text-[9px] text-green-400 font-bold uppercase tracking-wider">• Last Login: {formatSafeDateTime(u.lastLogin)}</div>
+                        ) : resolvedLastActive ? (
+                          <div className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">• Last Active: {formatSafeDateTime(resolvedLastActive)}</div>
                         ) : null}
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-[9px] text-slate-400 mt-1.5">
-                        <span>IP: <strong className="text-slate-200 font-mono">{u.ip || (u as any).ipAddress || "127.0.0.1"}</strong></span>
-                        {u.device && <span>Device: <strong className="text-slate-200 font-mono">{u.device}</strong></span>}
+                        <span>IP: <strong className="text-slate-200 font-mono">{safeString(u?.ip || (u as any)?.ipAddress, "127.0.0.1")}</strong></span>
+                        {u?.device && <span>Device: <strong className="text-slate-200 font-mono">{safeString(u.device)}</strong></span>}
                       </div>
                     </div>
                   <span className={`text-[9px] px-2.5 py-1 rounded-xl border font-black uppercase tracking-wider ${
-                    u.kycStatus === "Approved" ? "bg-green-500/10 text-green-400 border-green-500/20" : u.kycStatus === "Pending" ? "bg-red-500/10 text-red-400 border-red-500/20 animate-pulse" : "bg-red-500/10 text-red-400 border-red-500/20"
-                  }`}>KYC {u.kycStatus}</span>
+                    u?.kycStatus === "Approved" ? "bg-green-500/10 text-green-400 border-green-500/20" : u?.kycStatus === "Pending" ? "bg-red-500/10 text-red-400 border-red-500/20 animate-pulse" : "bg-red-500/10 text-red-400 border-red-500/20"
+                  }`}>KYC {u?.kycStatus || "Not Submitted"}</span>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-[#05070D] p-4 rounded-2xl border border-slate-800/60 text-xs">
@@ -1383,22 +1428,22 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                   </div>
                 )}
                 {/* Detailed User History Logs (All dates & all times) */}
-                {Array.isArray(u.loginHistory) && u.loginHistory.length > 0 && (
+                {Array.isArray(u?.loginHistory) && u.loginHistory.length > 0 && (
                   <div className="bg-[#05070D]/40 border border-slate-800/60 rounded-2xl p-3.5 space-y-2 mt-2">
                     <div className="flex justify-between items-center pb-1 border-b border-slate-800/60">
                       <span className="text-[9px] font-black text-red-500 uppercase tracking-wider block">Log History ({u.loginHistory.length})</span>
                     </div>
                     <div className="max-h-32 overflow-y-auto pr-1 space-y-1.5 custom-scrollbar text-[10px] font-mono">
-                      {[...u.loginHistory].reverse().map((hist: any, index) => (
+                      {[...u.loginHistory].filter(Boolean).reverse().map((hist: any, index) => (
                         <div key={index} className="flex justify-between text-slate-400 border-b border-slate-900/40 pb-1 last:border-0 last:pb-0">
                           <span className="flex items-center gap-1.5">
                             <span className={`w-1 h-1 rounded-full ${
-                              hist.action === "REGISTER" ? "bg-blue-400" : hist.action === "LOGOUT" ? "bg-red-400" : "bg-green-400"
+                              hist?.action === "REGISTER" ? "bg-blue-400" : hist?.action === "LOGOUT" ? "bg-red-400" : "bg-green-400"
                             }`} />
-                            <span className="font-bold text-slate-300">{hist.action || "LOGIN"}</span>
+                            <span className="font-bold text-slate-300">{safeString(hist?.action, "LOGIN")}</span>
                           </span>
                           <span className="text-slate-500 font-bold">
-                            {new Date(hist.timestamp).toLocaleDateString()} {new Date(hist.timestamp).toLocaleTimeString()}
+                            {formatSafeDate(hist?.timestamp)} {formatSafeTime(hist?.timestamp, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                           </span>
                         </div>
                       ))}
@@ -1410,7 +1455,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                 <div className="pt-3 border-t border-slate-800/60 flex justify-between items-center text-[9px] font-black uppercase">
                   <div className="text-slate-500 tracking-wider">Permanent Account Actions</div>
                   <button
-                    onClick={() => deleteUser(u.id)}
+                    onClick={() => u?.id && deleteUser(u.id)}
                     className="flex items-center gap-1.5 text-[9px] font-black text-slate-500 hover:text-red-500 transition uppercase bg-[#05070D] px-3 py-1.5 rounded-lg border border-slate-800 hover:border-red-500/20"
                     title="Permanently remove user"
                   >
@@ -1432,77 +1477,76 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
               Live User Activity
             </h3>
             <div className="text-[10px] text-slate-500 font-mono font-bold uppercase tracking-tight">
-              Auto-refreshing every 5s &bull; Last: {lastRefreshed.toLocaleTimeString()}
+              Auto-refreshing every 30s &bull; Last: {formatSafeTime(lastRefreshed, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {users
+            {[...safeUsers]
               .sort((a, b) => {
-                const dateA = a.lastActive ? new Date(a.lastActive).getTime() : 0;
-                const dateB = b.lastActive ? new Date(b.lastActive).getTime() : 0;
+                const dateA = getSafeTimestamp(resolveLastActive(a, presenceMap?.[a?.id]));
+                const dateB = getSafeTimestamp(resolveLastActive(b, presenceMap?.[b?.id]));
                 return dateB - dateA;
               })
-              .map((u) => {
-                const isOnline = u.isOnline;
+              .map((u, idx) => {
+                const pData = u?.id ? presenceMap?.[u.id] : null;
+                const isOnline = resolvePresenceOnline(u, pData);
+                const resolvedLastActive = resolveLastActive(u, pData);
+                const safeHistory = Array.isArray(u?.loginHistory) ? u.loginHistory.filter(Boolean) : [];
+                const latestHistory = safeHistory.length > 0 ? safeHistory[safeHistory.length - 1] : null;
+                const latestAction = latestHistory ? (latestHistory as any)?.action : null;
                 return (
-                  <div key={u.id} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-4 flex items-center justify-between hover:border-red-500/30 transition group shadow-lg">
+                  <div key={u?.id || `act-user-${idx}`} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-4 flex items-center justify-between hover:border-red-500/30 transition group shadow-lg">
                     <div className="flex items-center gap-3">
                       <div className="relative">
                         <div className={`w-10 h-10 rounded-full flex items-center justify-center text-xs font-black ${isOnline ? "bg-green-500/10 text-green-400 border border-green-500/20" : "bg-slate-800 text-slate-500 border border-slate-700"}`}>
-                          {u.username.substring(0, 2).toUpperCase()}
+                          {safeInitials(u?.username, "PP")}
                         </div>
                         <div className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-[#05070D] ${isOnline ? "bg-green-500 animate-pulse" : "bg-slate-600"}`} />
                       </div>
                       <div>
                         <div className="text-xs font-black text-slate-100 flex items-center gap-2">
-                          {u.username}
-                          <span className="text-[9px] px-2 py-0.5 rounded bg-[#05070D] text-slate-400 font-mono font-bold">#{u.id.slice(-4)}</span>
+                          {safeString(u?.username, "User")}
+                          <span className="text-[9px] px-2 py-0.5 rounded bg-[#05070D] text-slate-400 font-mono font-bold">#{safeString(u?.id, "0000").slice(-4) || "0000"}</span>
                           {/* Dynamic Action Badge */}
-                          {(() => {
-                            const historyArr = u.loginHistory || [];
-                            const latestHistory = Array.isArray(historyArr) && historyArr.length > 0 ? historyArr[historyArr.length - 1] : null;
-                            const latestAction = latestHistory ? (latestHistory as any).action : null;
-                            if (latestAction === "REGISTER" || latestAction === "SIGNUP") {
-                              return <span className="text-[8px] bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded font-black uppercase">Registered</span>;
-                            } else if (latestAction === "LOGIN") {
-                              return <span className="text-[8px] bg-green-500/10 text-green-400 px-1.5 py-0.5 rounded font-black uppercase">Logged In</span>;
-                            } else if (latestAction === "LOGOUT") {
-                              return <span className="text-[8px] bg-red-500/10 text-red-400 px-1.5 py-0.5 rounded font-black uppercase">Logged Out</span>;
-                            }
-                            return null;
-                          })()}
+                          {latestAction === "REGISTER" || latestAction === "SIGNUP" ? (
+                            <span className="text-[8px] bg-blue-500/10 text-blue-400 px-1.5 py-0.5 rounded font-black uppercase">Registered</span>
+                          ) : latestAction === "LOGIN" ? (
+                            <span className="text-[8px] bg-green-500/10 text-green-400 px-1.5 py-0.5 rounded font-black uppercase">Logged In</span>
+                          ) : latestAction === "LOGOUT" ? (
+                            <span className="text-[8px] bg-red-500/10 text-red-400 px-1.5 py-0.5 rounded font-black uppercase">Logged Out</span>
+                          ) : null}
                         </div>
                         <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
                           <Clock className="w-2.5 h-2.5 text-red-500" />
                           <span className="font-bold">
-                            {u.lastLogin 
-                              ? `Last Login: ${new Date(u.lastLogin).toLocaleTimeString()} (${new Date(u.lastLogin).toLocaleDateString()})`
-                              : u.lastActive 
-                                ? `Active: ${new Date(u.lastActive).toLocaleTimeString()}`
+                            {u?.lastLogin 
+                              ? `Last Login: ${formatSafeTime(u.lastLogin)} (${formatSafeDate(u.lastLogin)})`
+                              : resolvedLastActive 
+                                ? `Active: ${formatSafeTime(resolvedLastActive)}`
                                 : "Never logged in"}
                           </span>
                         </div>
-                        {u.device && (
+                        {u?.device && (
                           <div className="text-[9px] text-slate-500 font-mono truncate max-w-[220px] mt-0.5 font-bold">
-                            Browser: {u.device}
+                            Browser: {safeString(u.device)}
                           </div>
                         )}
                         {/* Scrollable list of all activities with full date and time */}
-                        {Array.isArray(u.loginHistory) && u.loginHistory.length > 0 && (
+                        {safeHistory.length > 0 && (
                           <div className="mt-2 pt-2 border-t border-slate-800/50 space-y-1">
-                            <span className="text-[8px] text-slate-500 font-black uppercase tracking-wider block">Full Activity Logs ({u.loginHistory.length}):</span>
+                            <span className="text-[8px] text-slate-500 font-black uppercase tracking-wider block">Full Activity Logs ({safeHistory.length}):</span>
                             <div className="max-h-[120px] overflow-y-auto pr-1 space-y-1.5 custom-scrollbar font-mono text-[9px]">
-                              {[...u.loginHistory].reverse().map((hist: any, index) => (
+                              {[...safeHistory].reverse().map((hist: any, index) => (
                                 <div key={index} className="flex justify-between text-slate-400/80">
                                   <span className="flex items-center gap-1.5">
                                     <span className={`w-1 h-1 rounded-full ${
-                                      hist.action === "REGISTER" || hist.action === "SIGNUP" ? "bg-blue-400" : hist.action === "LOGOUT" ? "bg-red-400" : "bg-green-400"
+                                      hist?.action === "REGISTER" || hist?.action === "SIGNUP" ? "bg-blue-400" : hist?.action === "LOGOUT" ? "bg-red-400" : "bg-green-400"
                                     }`} />
-                                    <span className="font-bold text-slate-300">{hist.action || "LOGIN"}:</span>
+                                    <span className="font-bold text-slate-300">{safeString(hist?.action, "LOGIN")}:</span>
                                   </span>
                                   <span className="text-slate-500 font-bold">
-                                    {new Date(hist.timestamp).toLocaleDateString()} {new Date(hist.timestamp).toLocaleTimeString()}
+                                    {formatSafeDate(hist?.timestamp)} {formatSafeTime(hist?.timestamp, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                                   </span>
                                 </div>
                               ))}
@@ -1512,10 +1556,10 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-[11px] font-black text-red-500 font-mono">₹{(Number(u.walletBalance) || 0).toLocaleString()}</div>
+                      <div className="text-[11px] font-black text-red-500 font-mono">₹{safeNumber(u?.walletBalance, 0).toLocaleString()}</div>
                       <div className="text-[9px] text-slate-400 font-mono mt-1 flex flex-col items-end font-bold">
-                        <span>{u.mobile}</span>
-                        <span className="text-[9px] text-green-400/90 font-black">IP: {u.ip || (u as any).ipAddress || "127.0.0.1"}</span>
+                        <span>{safeString(u?.mobile, "N/A")}</span>
+                        <span className="text-[9px] text-green-400/90 font-black">IP: {safeString(u?.ip || (u as any)?.ipAddress, "127.0.0.1")}</span>
                       </div>
                     </div>
                   </div>
@@ -1527,29 +1571,29 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
 
       {tab === "tickets" && (
         <div className="space-y-4">
-          <h3 className="text-[10px] font-black uppercase text-red-500 tracking-wider">Client Support Desk ({tickets.length})</h3>
+          <h3 className="text-[10px] font-black uppercase text-red-500 tracking-wider">Client Support Desk ({safeTickets.length})</h3>
 
           {activeTicketId && activeTicket ? (
             <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-4 shadow-xl">
               <div className="flex justify-between items-center pb-2.5 border-b border-slate-800 text-xs">
                 <div>
                   <span className="text-[8px] text-slate-500 block uppercase font-black tracking-wider">Client Support Query</span>
-                  <div className="font-bold text-slate-100">{activeTicket.subject}</div>
+                  <div className="font-bold text-slate-100">{safeString(activeTicket?.subject, "Support Ticket")}</div>
                 </div>
                 <button onClick={() => setActiveTicketId(null)} className="text-[9px] font-black uppercase text-slate-400 hover:text-red-500 transition">Back to List</button>
               </div>
 
               <div className="bg-[#05070D] p-4 rounded-2xl border border-slate-800/60 text-xs text-slate-300">
-                <span className="text-[9px] text-red-500 font-black block mb-1.5 uppercase tracking-wider">{activeTicket.username}'s Ticket:</span>
-                <p className="leading-relaxed font-medium">{activeTicket.message}</p>
+                <span className="text-[9px] text-red-500 font-black block mb-1.5 uppercase tracking-wider">{safeString(activeTicket?.username, "User")}'s Ticket:</span>
+                <p className="leading-relaxed font-medium">{safeString(activeTicket?.message)}</p>
               </div>
 
-              {activeTicket.replies.map((reply, idx) => (
+              {(Array.isArray(activeTicket?.replies) ? activeTicket.replies : []).filter(Boolean).map((reply, idx) => (
                 <div key={idx} className={`p-4 rounded-2xl text-xs max-w-[90%] ${
-                  reply.sender === "admin" ? "bg-[#05070D] text-red-100 ml-auto border border-red-500/10" : "bg-slate-900 text-slate-300 border border-slate-800/50"
+                  reply?.sender === "admin" ? "bg-[#05070D] text-red-100 ml-auto border border-red-500/10" : "bg-slate-900 text-slate-300 border border-slate-800/50"
                 }`}>
-                  <span className="text-[8px] text-slate-500 block mb-1.5 uppercase font-black tracking-widest">{reply.sender === "admin" ? "Me (Admin)" : activeTicket.username}</span>
-                  <p className="leading-relaxed">{reply.message}</p>
+                  <span className="text-[8px] text-slate-500 block mb-1.5 uppercase font-black tracking-widest">{reply?.sender === "admin" ? "Me (Admin)" : safeString(activeTicket?.username, "User")}</span>
+                  <p className="leading-relaxed">{safeString(reply?.message)}</p>
                 </div>
               ))}
 
@@ -1569,23 +1613,23 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
             </div>
           ) : (
             <div className="space-y-3">
-              {tickets.length === 0 ? (
+              {safeTickets.length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-6 bg-[#0D1425] border border-slate-800/50 rounded-[24px]">No client tickets logged.</p>
               ) : (
-                tickets.map((t) => (
+                safeTickets.map((t, idx) => (
                   <button
-                    key={t.id}
-                    onClick={() => setActiveTicketId(t.id)}
+                    key={t?.id || `ticket-${idx}`}
+                    onClick={() => t?.id && setActiveTicketId(t.id)}
                     className="w-full bg-[#0D1425] hover:bg-[#05070D]/40 border border-slate-800/50 rounded-[24px] p-5 text-left transition flex justify-between items-center text-xs shadow-md"
                   >
                     <div>
-                      <div className="font-bold text-slate-100">{t.subject}</div>
-                      <span className="text-[10px] text-slate-500 block mt-1">Loader: <strong className="text-slate-400 font-bold">{t.username}</strong> &bull; {t.replies.length} replies</span>
+                      <div className="font-bold text-slate-100">{safeString(t?.subject, "Support Ticket")}</div>
+                      <span className="text-[10px] text-slate-500 block mt-1">Loader: <strong className="text-slate-400 font-bold">{safeString(t?.username, "User")}</strong> &bull; {Array.isArray(t?.replies) ? t.replies.length : 0} replies</span>
                     </div>
 
                     <span className={`text-[8px] px-2.5 py-1 rounded-xl border font-black uppercase tracking-wider ${
-                      t.status === "open" ? "bg-red-500/10 text-red-400 border-red-500/20" : "bg-[#05070D] text-slate-500 border-slate-800"
-                    }`}>{t.status}</span>
+                      t?.status === "open" ? "bg-red-500/10 text-red-400 border-red-500/20" : "bg-[#05070D] text-slate-500 border-slate-800"
+                    }`}>{safeString(t?.status, "open")}</span>
                   </button>
                 ))
               )}
@@ -1837,12 +1881,12 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                       <Zap className="w-4 h-4 text-red-500 animate-pulse" />
                       <span className="font-black text-xs uppercase tracking-wider">{tx.type === "usdt_buy" ? "BUY USDT" : "SELL USDT"}</span>
                     </div>
-                    <div className="font-black text-slate-200 mt-1.5 text-sm font-mono">₹{(Number(tx.amount) || 0).toLocaleString()}</div>
-                    <span className="text-[10px] text-slate-500 block mt-0.5 font-bold uppercase">User: <strong className="text-red-500">{tx.username}</strong></span>
+                    <div className="font-black text-slate-200 mt-1.5 text-sm font-mono">₹{safeNumber(tx?.amount, 0).toLocaleString()}</div>
+                    <span className="text-[10px] text-slate-500 block mt-0.5 font-bold uppercase">User: <strong className="text-red-500">{safeString(tx?.username, "User")}</strong></span>
                   </div>
                   <div className="text-right">
-                    <span className="text-[8px] font-mono bg-[#05070D] border border-slate-800 px-2.5 py-1 text-slate-400 rounded-lg uppercase tracking-wider font-black">{tx.type.replace("_", " ")}</span>
-                    <span className="text-[9px] block text-slate-500 mt-1 font-bold">{new Date(tx.createdAt).toLocaleString()}</span>
+                    <span className="text-[8px] font-mono bg-[#05070D] border border-slate-800 px-2.5 py-1 text-slate-400 rounded-lg uppercase tracking-wider font-black">{safeString(tx?.type, "usdt").replace(/_/g, " ")}</span>
+                    <span className="text-[9px] block text-slate-500 mt-1 font-bold">{formatSafeDateTime(tx?.createdAt)}</span>
                   </div>
                 </div>
 
@@ -1914,23 +1958,23 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/40">
-                  {allHistoryList.map((tx) => (
-                    <tr key={tx.id} className="hover:bg-[#05070D]/40 transition">
+                  {allHistoryList.map((tx, idx) => (
+                    <tr key={tx?.id || `hist-${idx}`} className="hover:bg-[#05070D]/40 transition">
                       <td className="px-5 py-3 text-slate-500 font-mono whitespace-nowrap font-bold">
-                        {new Date(tx.createdAt).toLocaleString()}
+                        {formatSafeDateTime(tx?.createdAt)}
                       </td>
                       <td className="px-5 py-3 font-black text-slate-200">
-                        {tx.username}
+                        {safeString(tx?.username, "User")}
                       </td>
                       <td className="px-5 py-3">
                         <span className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase ${
-                          tx.type === "deposit" || tx.type === "usdt_buy" ? "text-green-400 bg-green-500/10" : "text-red-400 bg-red-500/10"
+                          tx?.type === "deposit" || tx?.type === "usdt_buy" ? "text-green-400 bg-green-500/10" : "text-red-400 bg-red-500/10"
                         }`}>
-                          {tx.type}
+                          {safeString(tx?.type, "tx")}
                         </span>
                       </td>
                       <td className="px-5 py-3 font-mono font-black text-slate-100">
-                        ₹{(Number(tx.amount) || 0).toLocaleString()}
+                        ₹{safeNumber(tx?.amount, 0).toLocaleString()}
                       </td>
                       <td className="px-5 py-3">
                         <span className={`capitalize font-black text-[9px] uppercase tracking-wider ${

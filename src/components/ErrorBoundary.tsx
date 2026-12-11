@@ -28,10 +28,19 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public handleReload = () => {
-    window.location.reload();
+    try {
+      window.location.reload();
+    } catch {
+      this.setState({ hasError: false, error: null });
+    }
   };
 
   public handleReset = () => {
+    try {
+      window.dispatchEvent(new CustomEvent("panda-panel-recover"));
+    } catch {
+      // Ignore event dispatch errors
+    }
     this.setState({ hasError: false, error: null });
   };
 
@@ -50,12 +59,14 @@ export class ErrorBoundary extends Component<Props, State> {
           </p>
           <div className="flex gap-3 mt-6">
             <button
+              type="button"
               onClick={this.handleReset}
-              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-750 text-slate-200 text-xs font-bold rounded-xl transition"
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold rounded-xl transition"
             >
               Try Again
             </button>
             <button
+              type="button"
               onClick={this.handleReload}
               className="px-5 py-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 text-white text-xs font-black uppercase tracking-wider rounded-xl shadow-lg transition flex items-center gap-1.5"
             >

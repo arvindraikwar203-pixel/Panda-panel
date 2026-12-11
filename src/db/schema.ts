@@ -3,11 +3,11 @@ import { relations } from "drizzle-orm";
 
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
-  username: text("username").notNull().unique(),
-  mobile: text("mobile").notNull().unique(),
+  username: text("username").notNull(),
+  mobile: text("mobile").notNull(),
   email: text("email").notNull(),
   passwordHash: text("password_hash").notNull(),
-  referralCode: text("referral_code").notNull().unique(),
+  referralCode: text("referral_code").notNull(),
   referredBy: text("referred_by"),
   walletBalance: text("wallet_balance").notNull().default("0.00"),
   totalEarnings: text("total_earnings").notNull().default("0.00"),

@@ -4,6 +4,7 @@ import {
   ArrowLeft, Users, Gift, Share2, Copy, Trophy, CheckCircle2, History
 } from "lucide-react";
 import { Transaction } from "../types";
+import { formatSafeDate, safeNumber, safeString } from "../lib/safeFormat";
 
 interface ReferralSystemProps {
   onBack: () => void;
@@ -33,10 +34,10 @@ export default function ReferralSystem({ onBack, token }: ReferralSystemProps) {
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (data) {
-        setReferralCode(data.referralCode);
-        setReferredUsers(data.referredUsers || []);
-        setCommissions(data.commissions || []);
-        setReferralIncome(data.referralIncome || 0);
+        setReferralCode(safeString(data.referralCode, ""));
+        setReferredUsers(Array.isArray(data.referredUsers) ? data.referredUsers.filter(Boolean) : []);
+        setCommissions(Array.isArray(data.commissions) ? data.commissions.filter(Boolean) : []);
+        setReferralIncome(safeNumber(data.referralIncome, 0));
       }
     } catch (err) {
       console.error("Error loading referral details", err);
@@ -91,7 +92,7 @@ export default function ReferralSystem({ onBack, token }: ReferralSystemProps) {
         <div className="flex justify-between items-center bg-[#05070D] border border-slate-800/60 p-4 rounded-2xl">
           <div>
             <span className="text-[9px] uppercase font-black text-slate-500 tracking-wider block">My Invite Commissions</span>
-            <span className="text-xl font-black text-red-400 font-mono block mt-1">₹{referralIncome.toLocaleString()}</span>
+            <span className="text-xl font-black text-red-400 font-mono block mt-1">₹{safeNumber(referralIncome, 0).toLocaleString()}</span>
           </div>
           <div className="p-2.5 bg-red-500/10 border border-red-500/20 text-red-400 rounded-xl">
             <Trophy className="w-4 h-4" />
@@ -149,19 +150,19 @@ export default function ReferralSystem({ onBack, token }: ReferralSystemProps) {
                 className="bg-[#05070D] border border-slate-800/70 rounded-2xl p-3 flex justify-between items-center text-xs"
               >
                 <div>
-                  <div className="font-black text-slate-200">{member.username}</div>
-                  <div className="text-[9px] text-slate-500 mt-1 font-mono">Joined: {new Date(member.createdAt).toLocaleDateString()}</div>
+                  <div className="font-black text-slate-200">{safeString(member?.username, "Member")}</div>
+                  <div className="text-[9px] text-slate-500 mt-1 font-mono">Joined: {formatSafeDate(member?.createdAt)}</div>
                 </div>
 
                 <div>
                   <span className={`text-[9px] px-2.5 py-1 rounded-xl border font-black uppercase tracking-wider ${
-                    member.kycStatus === "Approved" 
+                    member?.kycStatus === "Approved" 
                       ? "bg-green-500/10 text-green-400 border-green-500/20" 
-                      : member.kycStatus === "Pending"
+                      : member?.kycStatus === "Pending"
                       ? "bg-red-500/10 text-red-400 border-red-500/20 animate-pulse"
                       : "bg-[#0D1425] text-slate-500 border-slate-800"
                   }`}>
-                    KYC: {member.kycStatus}
+                    KYC: {safeString(member?.kycStatus, "Not Submitted")}
                   </span>
                 </div>
               </div>
@@ -182,14 +183,14 @@ export default function ReferralSystem({ onBack, token }: ReferralSystemProps) {
               No direct commission transactions logged yet.
             </p>
           ) : (
-            commissions.map((tx) => (
+            commissions.map((tx, idx) => (
               <div 
-                key={tx.id}
+                key={tx?.id || `comm-${idx}`}
                 className="bg-[#05070D] border border-slate-800/70 rounded-2xl p-3.5 flex justify-between items-center text-xs"
               >
                 <div>
-                  <div className="font-black text-slate-200">₹{tx.amount.toLocaleString()} Earned</div>
-                  <div className="text-[9px] text-slate-500 mt-1 font-mono">Approved: {new Date(tx.createdAt).toLocaleDateString()}</div>
+                  <div className="font-black text-slate-200">₹{safeNumber(tx?.amount, 0).toLocaleString()} Earned</div>
+                  <div className="text-[9px] text-slate-500 mt-1 font-mono">Approved: {formatSafeDate(tx?.createdAt)}</div>
                 </div>
 
                 <div className="text-right">
