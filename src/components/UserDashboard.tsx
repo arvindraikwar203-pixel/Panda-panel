@@ -49,7 +49,7 @@ export default function UserDashboard({
   const tickerDeposits = safeActivities.filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
   const tickerWithdrawals = safeActivities.filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
   const tickerVolume = tickerDeposits + tickerWithdrawals;
-  const tickerCommissionRaw = tickerVolume * 0.1;
+  const tickerCommissionRaw = tickerVolume * 0.06;
   const pandaBalanceDisplayRaw = (tickerDeposits - tickerWithdrawals) - tickerCommissionRaw;
 
   // Gate the system behind 2000 deposit condition
@@ -57,9 +57,9 @@ export default function UserDashboard({
   const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
   const pandaBalanceDisplay = hasMinDeposit ? pandaBalanceDisplayRaw : 0;
 
-  // 10% Commission Logic
+  // 6% Commission Logic
   const baseBoardBalance = safeNumber(user?.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0);
-  const boardBalanceDeduction = baseBoardBalance * 0.10;
+  const boardBalanceDeduction = baseBoardBalance * 0.06;
   const displayBoardBalance = Math.max(0, baseBoardBalance); // Keep 100% balance on the board
 
   const baseCommission = safeNumber(user?.referralIncome, 0) + tickerCommission;
@@ -98,7 +98,7 @@ export default function UserDashboard({
             </div>
             <div className="bg-green-600/90 backdrop-blur-sm px-3 py-1 rounded-full border border-white/20">
               <span className="text-[9px] font-black text-white uppercase whitespace-nowrap">
-                10% COMMISSION
+                +6% COMMISSION TIER
               </span>
             </div>
           </div>
@@ -266,17 +266,27 @@ export default function UserDashboard({
               ) : (
                 safeTransactions.map((act, idx) => {
                   const timeStr = formatSafeTime(act?.createdAt);
-                  const txType = safeString(act?.type, "transaction").replace(/_/g, " ");
+                  const txType =
+                    act?.type === "usdt_sell"
+                      ? "USDT Sell"
+                      : act?.type === "usdt_buy"
+                      ? "USDT Buy"
+                      : safeString(act?.type, "transaction").replace(/_/g, " ");
+                  const isCredit =
+                    act?.type === "deposit" ||
+                    act?.type === "usdt_sell" ||
+                    act?.type === "commission" ||
+                    act?.type === "referral";
                   return (
                     <div key={act?.id || `tx-${idx}`} className="flex flex-col gap-0.5">
                       <div className="flex justify-between items-center">
-                        <span className="text-[10px] font-black text-slate-200 capitalize">{txType}</span>
+                        <span className="text-[10px] font-black text-slate-200">{txType}</span>
                         <span className="text-[8px] font-bold text-slate-600 uppercase">{timeStr}</span>
                       </div>
                       <div className="flex justify-between items-center">
-                        <span className="text-[9px] font-bold text-slate-500 uppercase tracking-tighter">{safeString(act?.status, "pending")}</span>
-                        <span className={"text-[10px] font-bold uppercase tracking-tighter " + (act?.type === 'deposit' ? 'text-green-500' : 'text-red-500')}>
-                          {act?.type === 'deposit' ? '+' : '-'}₹{safeNumber(act?.amount, 0).toLocaleString()}
+                        <span className="text-[9px] font-bold text-slate-500 uppercase tracking-tighter">{safeString(act?.status, "pending").toUpperCase()}</span>
+                        <span className={"text-[10px] font-bold uppercase tracking-tighter " + (isCredit ? 'text-green-500' : 'text-red-500')}>
+                          {isCredit ? '+' : '-'}₹{safeNumber(act?.amount, 0).toLocaleString()}
                         </span>
                       </div>
                     </div>

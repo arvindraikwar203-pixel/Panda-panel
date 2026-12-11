@@ -1,7 +1,7 @@
 import { apiFetch } from "../lib/api";
 import React, { useState, useEffect } from "react";
-import { 
-  ArrowLeft, MessageSquare, Plus, CheckCircle2, AlertCircle, RefreshCw, MessageSquarePlus, Send, MessageCircle
+import {
+  ArrowLeft, MessageSquare, AlertCircle, MessageSquarePlus, Send, MessageCircle
 } from "lucide-react";
 import { SupportTicket, SiteSettings } from "../types";
 import { formatSafeDate, safeString } from "../lib/safeFormat";
@@ -74,7 +74,7 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
         throw new Error(data.error || `Failed to create support ticket (${response.status})`);
       }
 
-      setSuccess("Support ticket registered successfully!");
+      setSuccess("Support ticket registered successfully.");
       setSubject("");
       setMessage("");
       fetchTickets();
@@ -112,195 +112,191 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
   const activeReplies = Array.isArray(activeTicket?.replies) ? activeTicket.replies.filter(Boolean) : [];
 
   return (
-    <div className="space-y-5">
-      {/* Title Header */}
-      <div className="flex items-center gap-3 bg-[#0D1425] border border-slate-800/50 p-4 rounded-[20px]">
-        <button 
+    <div className="space-y-4">
+      <div className="flex items-center gap-3 bg-[#161A1E] border border-[#2B3139] p-4 rounded-xl">
+        <button
+          type="button"
           onClick={onBack}
-          className="p-2 bg-[#05070D] hover:bg-slate-850 border border-slate-800 rounded-xl text-slate-300 hover:text-white transition active:scale-95"
+          className="p-2 bg-[#0B0E11] hover:bg-[#1E2329] border border-[#2B3139] rounded-lg text-[#EAECEF] transition"
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <div className="w-9 h-9 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border border-red-500/30 text-white font-black text-xs tracking-wider shrink-0 shadow-md">PP</div>
         <div>
-          <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">SUPPORT DESK</h2>
-          <p className="text-[10px] text-slate-400 font-bold uppercase">24/7 Priority Resolution Channels</p>
+          <h2 className="text-sm font-bold text-[#EAECEF] uppercase tracking-wider">PRIORITY SUPPORT DESK</h2>
+          <p className="text-[11px] text-[#848E9C]">24/7 Treasury Resolution &amp; Ticket Dispatch</p>
         </div>
       </div>
 
       {error && (
-        <div className="p-3.5 bg-red-500/10 border border-red-500/20 rounded-[16px] text-red-400 text-xs font-bold flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
+        <div className="p-3 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-xl text-[#F6465D] text-xs font-medium flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {success && (
-        <div className="p-3.5 bg-green-500/10 border border-green-500/20 rounded-[16px] text-green-300 text-xs font-bold">
-          <span>{success}</span>
+        <div className="p-3 bg-[#0ECB81]/10 border border-[#0ECB81]/30 rounded-xl text-[#0ECB81] text-xs font-medium">
+          {success}
         </div>
       )}
 
-      {/* Social Support Channels */}
-      <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl space-y-4">
-        <h3 className="text-[10px] uppercase font-black tracking-wider text-slate-300 flex items-center gap-1.5">
-          <MessageCircle className="w-4 h-4 text-red-500" /> Direct Support Lines
-        </h3>
-
-        <div className="flex justify-center text-xs font-bold">
-          <a
-            href={safeString(settings?.telegramSupport, "https://t.me")}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full bg-[#05070D] hover:bg-[#05070D]/50 border border-slate-850 text-red-400 py-4 rounded-2xl flex flex-col items-center justify-center gap-2 transition text-center shadow-inner"
-          >
-            <span className="font-black text-xs uppercase tracking-wider block">Official Telegram HelpDesk</span>
-            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-tight">Active Officer Response • Tap to chat</span>
-          </a>
+      {/* Direct Telegram Support */}
+      <a
+        href={safeString(settings?.telegramSupport, "https://t.me")}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="bg-[#161A1E] hover:bg-[#1E2329] border border-[#2B3139] hover:border-[#FCD535]/40 rounded-xl p-4 flex items-center justify-between transition"
+      >
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-lg bg-[#0B0E11] border border-[#2B3139] flex items-center justify-center text-[#FCD535]">
+            <MessageCircle className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="text-xs font-bold text-[#EAECEF] uppercase tracking-wider">Official Telegram Desk</div>
+            <div className="text-[11px] text-[#848E9C]">Direct officer response channel</div>
+          </div>
         </div>
-      </div>
+        <span className="text-[11px] font-bold text-[#FCD535] uppercase">Open Chat</span>
+      </a>
 
       {activeTicketId && activeTicket ? (
-        /* Conversation View */
-        <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl space-y-4">
-          <div className="flex justify-between items-center pb-3 border-b border-slate-800/60">
+        <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl p-5 space-y-4">
+          <div className="flex justify-between items-center pb-3 border-b border-[#2B3139]">
             <div>
-              <span className="text-[9px] uppercase font-black text-red-500 tracking-wider block">Subject Topic</span>
-              <h4 className="font-black text-slate-200 text-xs mt-1 uppercase tracking-wide">{activeTicket.subject}</h4>
+              <span className="text-[10px] uppercase font-bold text-[#FCD535] tracking-wider block">Ticket Subject</span>
+              <h4 className="font-bold text-[#EAECEF] text-xs mt-0.5">{activeTicket.subject}</h4>
             </div>
             <button
+              type="button"
               onClick={() => setActiveTicketId(null)}
-              className="text-[10px] font-black uppercase text-slate-400 hover:text-white bg-[#05070D] border border-slate-800/60 px-3 py-1.5 rounded-lg"
+              className="text-[11px] font-bold uppercase text-[#848E9C] hover:text-[#EAECEF] bg-[#0B0E11] border border-[#2B3139] px-3 py-1.5 rounded-lg"
             >
               Back
             </button>
           </div>
 
-          {/* Messages Flow */}
-          <div className="space-y-3.5 max-h-[250px] overflow-y-auto pr-1 text-xs custom-scrollbar">
-            {/* User message */}
-            <div className="bg-[#05070D] border border-slate-800/60 rounded-2xl p-3.5 max-w-[85%] text-slate-300">
-              <span className="text-[9px] text-red-500 font-black uppercase tracking-wider block mb-1">My Inquiry</span>
-              <p className="leading-relaxed text-[11px] font-bold text-slate-300">{activeTicket.message}</p>
-              <span className="text-[9px] text-slate-500 block mt-2 font-mono">
+          <div className="space-y-3 max-h-64 overflow-y-auto pr-1 text-xs custom-scrollbar">
+            <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-3.5 max-w-[85%]">
+              <span className="text-[10px] text-[#FCD535] font-bold uppercase tracking-wider block mb-1">My Inquiry</span>
+              <p className="leading-relaxed text-[#EAECEF]">{activeTicket.message}</p>
+              <span className="text-[10px] text-[#848E9C] block mt-2 font-mono">
                 {formatSafeDate(activeTicket.createdAt)}
               </span>
             </div>
 
-            {/* Replies */}
             {activeReplies.map((reply, index) => (
-              <div 
+              <div
                 key={index}
-                className={`p-3.5 rounded-2xl max-w-[85%] text-xs ${
+                className={`p-3.5 rounded-lg max-w-[85%] text-xs border ${
                   reply?.sender === "admin"
-                    ? "bg-slate-800/40 text-slate-200 ml-auto border border-slate-700/50"
-                    : "bg-[#05070D] text-slate-300 border border-slate-800/60"
+                    ? "bg-[#0ECB81]/5 text-[#EAECEF] ml-auto border-[#0ECB81]/30"
+                    : "bg-[#0B0E11] text-[#EAECEF] border-[#2B3139]"
                 }`}
               >
-                <span className={`text-[9px] font-black uppercase tracking-wider block mb-1.5 ${reply?.sender === "admin" ? "text-green-400" : "text-red-500"}`}>
-                  {reply?.sender === "admin" ? "Financial Officer" : "My Response"}
+                <span className={`text-[10px] font-bold uppercase tracking-wider block mb-1 ${
+                  reply?.sender === "admin" ? "text-[#0ECB81]" : "text-[#FCD535]"
+                }`}>
+                  {reply?.sender === "admin" ? "Treasury Officer" : "My Response"}
                 </span>
-                <p className="leading-relaxed text-[11px]">{safeString(reply?.message)}</p>
-                <span className="text-[9px] text-slate-500 block mt-2 font-mono">
+                <p className="leading-relaxed">{safeString(reply?.message)}</p>
+                <span className="text-[10px] text-[#848E9C] block mt-2 font-mono">
                   {formatSafeDate(reply?.createdAt)}
                 </span>
               </div>
             ))}
           </div>
 
-          {/* Reply Form */}
-          <form onSubmit={handleSendReply} className="flex gap-2 pt-2 border-t border-slate-800/60">
+          <form onSubmit={handleSendReply} className="flex gap-2 pt-3 border-t border-[#2B3139]">
             <input
               type="text"
               required
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
-              placeholder="Enter message text..."
-              className="flex-1 bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-xs text-slate-200 outline-none transition"
+              placeholder="Write a reply..."
+              className="flex-1 bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2 text-xs text-[#EAECEF] outline-none transition"
             />
             <button
               type="submit"
-              className="p-3 bg-red-600 hover:bg-red-500 text-white rounded-xl transition shrink-0 active:scale-95"
+              className="px-4 py-2 bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold rounded-lg transition shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
             </button>
           </form>
         </div>
       ) : (
-        /* Support Tickets List and Register Form */
-        <div className="space-y-5">
-          <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl space-y-4">
-            <h3 className="text-[10px] uppercase font-black tracking-wider text-slate-300 flex items-center gap-1.5">
-              <MessageSquarePlus className="w-4 h-4 text-red-500" /> Lodge a Support Ticket
+        <div className="space-y-4">
+          <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl p-5 space-y-4">
+            <h3 className="text-xs uppercase font-bold tracking-wider text-[#EAECEF] flex items-center gap-2">
+              <MessageSquarePlus className="w-4 h-4 text-[#FCD535]" /> Submit Support Ticket
             </h3>
 
-            <form onSubmit={handleCreateTicket} className="space-y-3.5 text-xs">
+            <form onSubmit={handleCreateTicket} className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-400 font-bold uppercase text-[9px] tracking-wider mb-1.5">Subject / Issue Topic *</label>
+                <label className="block text-[#848E9C] font-semibold mb-1">Subject *</label>
                 <input
                   type="text"
                   required
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
-                  placeholder="e.g. Deposit Delayed / KYC Approval update"
-                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-3 text-slate-200 outline-none transition"
+                  placeholder="e.g. Deposit UTR verification / Payout inquiry"
+                  className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] outline-none transition"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-400 font-bold uppercase text-[9px] tracking-wider mb-1.5">Detailed Message *</label>
+                <label className="block text-[#848E9C] font-semibold mb-1">Message *</label>
                 <textarea
                   required
                   rows={3}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  placeholder="Include your registered username, transaction details (UTR/Account details, time) for fast processing."
-                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-3 text-slate-200 outline-none transition resize-none text-[11px]"
+                  placeholder="Include your username, UTR or transaction reference for faster resolution."
+                  className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] outline-none transition resize-none"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 text-white font-black py-3.5 px-4 rounded-xl shadow-lg transition duration-200 text-xs uppercase tracking-wider mt-2 active:scale-95"
+                className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold py-2.5 px-4 rounded-lg transition text-xs uppercase tracking-wider"
               >
-                {loading ? "Lodging ticket..." : "Register Support Ticket"}
+                {loading ? "Submitting..." : "Register Support Ticket"}
               </button>
             </form>
           </div>
 
-          <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl">
-            <h3 className="text-[10px] uppercase font-black tracking-wider text-slate-300 flex items-center gap-1.5 mb-4">
-              <MessageSquare className="w-4 h-4 text-red-500" /> Active Tickets history ({tickets.length})
-            </h3>
+          <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#2B3139] flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-[#FCD535]" />
+              <h3 className="text-xs uppercase font-bold tracking-wider text-[#EAECEF]">
+                Ticket History ({tickets.length})
+              </h3>
+            </div>
 
-            <div className="space-y-3">
+            <div className="divide-y divide-[#2B3139]">
               {tickets.length === 0 ? (
-                <p className="text-[10px] text-slate-500 uppercase font-bold text-center py-5 bg-[#05070D] rounded-2xl border border-slate-800/60">
-                  No previous tickets logged.
-                </p>
+                <p className="text-xs text-[#848E9C] text-center py-6">No support tickets submitted.</p>
               ) : (
                 tickets.map((t, idx) => (
                   <button
                     key={t?.id || `tkt-${idx}`}
+                    type="button"
                     onClick={() => t?.id && setActiveTicketId(t.id)}
-                    className="w-full bg-[#05070D]/60 hover:bg-[#05070D] border border-slate-800/80 rounded-2xl p-4 text-left transition flex justify-between items-center"
+                    className="w-full px-4 py-3 hover:bg-[#1E2329] text-left transition flex justify-between items-center gap-3"
                   >
-                    <div className="space-y-1.5 pr-3">
-                      <div className="font-black text-slate-200 text-xs uppercase tracking-wide">{safeString(t?.subject, "Support Inquiry")}</div>
-                      <p className="text-[10px] text-slate-400 truncate max-w-[200px] font-bold">{safeString(t?.message)}</p>
-                      <div className="text-[9px] text-slate-500 font-mono">{formatSafeDate(t?.createdAt)}</div>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#EAECEF] text-xs truncate">{safeString(t?.subject, "Support Inquiry")}</div>
+                      <p className="text-[11px] text-[#848E9C] truncate mt-0.5">{safeString(t?.message)}</p>
+                      <div className="text-[10px] text-[#848E9C] font-mono mt-1">{formatSafeDate(t?.createdAt)}</div>
                     </div>
 
-                    <div className="text-right shrink-0">
-                      <span className={`text-[9px] px-2.5 py-1 rounded-xl border font-black uppercase tracking-wider ${
-                        t?.status === "open"
-                          ? "bg-red-500/10 text-red-400 border-red-500/20"
-                          : "bg-[#0D1425] text-slate-500 border-slate-800"
-                      }`}>
-                        {safeString(t?.status, "open")}
-                      </span>
-                    </div>
+                    <span className={`text-[10px] px-2.5 py-0.5 rounded border font-bold uppercase shrink-0 ${
+                      t?.status === "open"
+                        ? "bg-[#FCD535]/10 text-[#FCD535] border-[#FCD535]/30"
+                        : "bg-[#0ECB81]/10 text-[#0ECB81] border-[#0ECB81]/30"
+                    }`}>
+                      {safeString(t?.status, "open")}
+                    </span>
                   </button>
                 ))
               )}

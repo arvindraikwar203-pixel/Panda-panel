@@ -1,8 +1,6 @@
 import { apiFetch } from "../lib/api";
 import React, { useState, useEffect } from "react";
-import { 
-  ArrowLeft, Landmark, Plus, Trash2, CheckCircle2, AlertCircle, Edit, Sparkles
-} from "lucide-react";
+import { ArrowLeft, Landmark, Plus, CheckCircle2 } from "lucide-react";
 import { BankAccount } from "../types";
 
 interface BankManagerProps {
@@ -73,11 +71,11 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
           "Content-Type": "application/json",
           "Authorization": `Bearer ${token}`
         },
-        body: JSON.stringify({ 
-          holderName, 
-          bankName: type === "bank" ? bankName : "UPI WALLET", 
-          accountNumber: type === "bank" ? accountNumber : upiId, 
-          ifsc: type === "bank" ? ifsc : "UPI0000000", 
+        body: JSON.stringify({
+          holderName,
+          bankName: type === "bank" ? bankName : "UPI WALLET",
+          accountNumber: type === "bank" ? accountNumber : upiId,
+          ifsc: type === "bank" ? ifsc : "UPI0000000",
           upiId,
           cardNumber,
           expiryDate,
@@ -96,7 +94,7 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
         throw new Error(data.error || `Failed to link payee channel (${response.status})`);
       }
 
-      setSuccess("Payee channel has been successfully linked!");
+      setSuccess("Payee channel linked successfully.");
       setHolderName("");
       setBankName("");
       setAccountNumber("");
@@ -114,87 +112,67 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
     }
   };
 
-  const handleDeleteBank = async (id: string) => {
-    setError(null);
-    setSuccess(null);
-
-    try {
-      const response = await apiFetch(`/api/banks/${id}`, {
-        method: "DELETE",
-        headers: { "Authorization": `Bearer ${token}` }
-      });
-      if (!response.ok) {
-        throw new Error("Failed to delete linked bank account");
-      }
-      setSuccess("Account unlinked successfully.");
-      fetchBanks();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  };
-
   return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-3">
-        <button 
+    <div className="space-y-4">
+      <div className="flex items-center gap-3 bg-[#161A1E] border border-[#2B3139] p-4 rounded-xl">
+        <button
+          type="button"
           onClick={onBack}
-          className="p-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-300 hover:text-white transition"
+          className="p-2 bg-[#0B0E11] hover:bg-[#1E2329] border border-[#2B3139] rounded-lg text-[#EAECEF] transition"
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
-        <div className="w-10 h-10 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border-2 border-white/20 shrink-0 shadow-[0_0_15px_rgba(239,68,68,0.3)] text-white font-black text-base tracking-widest">
-          PP
-        </div>
         <div>
-          <h2 className="text-xl font-extrabold text-slate-100">Payee Accounts</h2>
-          <p className="text-xs text-slate-400">Manage bank accounts & UPI addresses for payout payouts</p>
+          <h2 className="text-sm font-bold text-[#EAECEF] uppercase tracking-wider">PAYEE SETTLEMENT ACCOUNTS</h2>
+          <p className="text-[11px] text-[#848E9C]">Manage verified bank accounts &amp; UPI channels for withdrawals</p>
         </div>
       </div>
 
       {error && (
-        <div className="p-3 bg-red-950/40 border border-red-900/50 rounded-2xl text-red-400 text-xs">
+        <div className="p-3 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-xl text-[#F6465D] text-xs font-medium">
           {error}
         </div>
       )}
 
       {success && (
-        <div className="p-3 bg-green-950/40 border border-green-900/50 rounded-2xl text-green-300 text-xs flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-green-400 shrink-0" />
+        <div className="p-3 bg-[#0ECB81]/10 border border-[#0ECB81]/30 rounded-xl text-[#0ECB81] text-xs font-medium flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{success}</span>
         </div>
       )}
 
       {/* Linked Accounts List */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-lg space-y-4">
-        <h3 className="text-xs uppercase font-extrabold tracking-wider text-slate-300 flex items-center gap-1.5">
-          <Landmark className="w-4 h-4 text-red-500" /> Linked Channels
-        </h3>
+      <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-[#2B3139] flex items-center gap-2">
+          <Landmark className="w-4 h-4 text-[#FCD535]" />
+          <h3 className="text-xs uppercase font-bold tracking-wider text-[#EAECEF]">Linked Payee Channels</h3>
+        </div>
 
-        <div className="space-y-3">
+        <div className="divide-y divide-[#2B3139]">
           {banks.length === 0 ? (
-            <div className="text-center py-6 text-slate-500 text-xs bg-slate-950 rounded-2xl border border-slate-850">
-              No linked bank accounts or UPI IDs yet. Add details below.
+            <div className="text-center py-8 text-[#848E9C] text-xs">
+              No bank accounts or UPI IDs linked yet.
             </div>
           ) : (
             banks.map((bank) => (
-              <div 
+              <div
                 key={bank.id}
-                className="bg-slate-950/80 border border-slate-850 rounded-2xl p-4 flex justify-between items-start"
+                className="p-4 flex justify-between items-start gap-3 hover:bg-[#1E2329] transition"
               >
-                <div className="space-y-1 text-xs">
-                  <span className="text-[10px] uppercase font-bold text-red-500 tracking-wider block">{bank.bankName}</span>
-                  <div className="font-bold text-slate-200">{bank.holderName}</div>
-                  <div className="font-mono text-slate-400">Account Number: {bank.accountNumber}</div>
-                  <div className="font-mono text-slate-400">IFSC Code: <span className="uppercase">{bank.ifsc}</span></div>
-                  {bank.upiId && <div className="font-mono text-red-500/80">UPI ID: {bank.upiId}</div>}
-                  <div className={`mt-1.5 px-2 py-0.5 rounded-full text-[8px] font-black uppercase inline-block ${
-                    bank.isActive ? "bg-green-500/10 text-green-400 border border-green-500/20" : "bg-red-500/10 text-red-400 border border-red-500/20"
-                  }`}>
-                    {bank.isActive ? "Active Channel" : "Deactivated"}
-                  </div>
+                <div className="space-y-1 text-xs min-w-0">
+                  <span className="text-[11px] uppercase font-bold text-[#FCD535] tracking-wider block">{bank.bankName}</span>
+                  <div className="font-semibold text-[#EAECEF]">{bank.holderName}</div>
+                  <div className="font-mono text-[#848E9C]">Account: {bank.accountNumber}</div>
+                  <div className="font-mono text-[#848E9C]">IFSC: <span className="uppercase text-[#EAECEF]">{bank.ifsc}</span></div>
+                  {bank.upiId && <div className="font-mono text-[#FCD535]">UPI: {bank.upiId}</div>}
                 </div>
-
-                {/* Bank channels are permanent and cannot be deleted once added */}
+                <span className={`px-2.5 py-0.5 rounded text-[10px] font-bold uppercase border shrink-0 ${
+                  bank.isActive
+                    ? "bg-[#0ECB81]/10 text-[#0ECB81] border-[#0ECB81]/30"
+                    : "bg-[#F6465D]/10 text-[#F6465D] border-[#F6465D]/30"
+                }`}>
+                  {bank.isActive ? "ACTIVE" : "DEACTIVATED"}
+                </span>
               </div>
             ))
           )}
@@ -202,22 +180,28 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
       </div>
 
       {/* Link Account Form */}
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-lg space-y-4">
-        <div className="flex justify-between items-center">
-          <h3 className="text-xs uppercase font-extrabold tracking-wider text-red-500 flex items-center gap-1.5">
-            <Plus className="w-4 h-4 text-red-500" /> Link New Payee Channel
+      <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl p-5 space-y-4">
+        <div className="flex justify-between items-center border-b border-[#2B3139] pb-3">
+          <h3 className="text-xs uppercase font-bold tracking-wider text-[#EAECEF] flex items-center gap-1.5">
+            <Plus className="w-4 h-4 text-[#FCD535]" /> Link New Payee
           </h3>
-          
-          <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-850">
+
+          <div className="flex bg-[#0B0E11] p-1 rounded-lg border border-[#2B3139]">
             <button
+              type="button"
               onClick={() => setType("bank")}
-              className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase transition ${type === "bank" ? "bg-red-500 text-white" : "text-slate-500"}`}
+              className={`px-3 py-1 rounded text-[10px] font-bold uppercase transition ${
+                type === "bank" ? "bg-[#FCD535] text-[#0B0E11]" : "text-[#848E9C] hover:text-[#EAECEF]"
+              }`}
             >
               Bank
             </button>
             <button
+              type="button"
               onClick={() => setType("upi")}
-              className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase transition ${type === "upi" ? "bg-red-500 text-white" : "text-slate-500"}`}
+              className={`px-3 py-1 rounded text-[10px] font-bold uppercase transition ${
+                type === "upi" ? "bg-[#FCD535] text-[#0B0E11]" : "text-[#848E9C] hover:text-[#EAECEF]"
+              }`}
             >
               UPI
             </button>
@@ -226,123 +210,124 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
 
         <form onSubmit={handleAddBank} className="space-y-3 text-xs">
           <div>
-            <label className="block text-slate-400 font-semibold mb-1">Account Holder Name *</label>
+            <label className="block text-[#848E9C] font-semibold mb-1">Account Holder Name *</label>
             <input
               type="text"
               required
               value={holderName}
               onChange={(e) => setHolderName(e.target.value)}
-              placeholder="e.g. John Doe"
-              className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 outline-none transition"
+              placeholder="Full legal name"
+              className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] outline-none transition"
             />
           </div>
 
           {type === "bank" ? (
             <>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 font-semibold mb-1">Bank Name *</label>
+                  <label className="block text-[#848E9C] font-semibold mb-1">Bank Name *</label>
                   <input
                     type="text"
                     required
                     value={bankName}
                     onChange={(e) => setBankName(e.target.value)}
                     placeholder="e.g. HDFC Bank"
-                    className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 outline-none transition"
+                    className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] outline-none transition"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 font-semibold mb-1">IFSC Code *</label>
+                  <label className="block text-[#848E9C] font-semibold mb-1">IFSC Code *</label>
                   <input
                     type="text"
                     required
                     value={ifsc}
                     onChange={(e) => setIfsc(e.target.value.toUpperCase())}
                     placeholder="e.g. HDFC0000124"
-                    className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition placeholder:normal-case"
+                    className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] font-mono outline-none transition"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-slate-400 font-semibold mb-1">Account Number *</label>
+                <label className="block text-[#848E9C] font-semibold mb-1">Account Number *</label>
                 <input
                   type="text"
                   required
                   value={accountNumber}
                   onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ""))}
-                  placeholder="Bank Account Number"
-                  className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
+                  placeholder="Enter bank account number"
+                  className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] font-mono outline-none transition tabular-nums"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-400 font-semibold mb-1">ATM Card Number</label>
+                  <label className="block text-[#848E9C] font-semibold mb-1">ATM Card Number (Optional)</label>
                   <input
                     type="text"
                     value={cardNumber}
                     onChange={(e) => setCardNumber(e.target.value.replace(/\D/g, "").slice(0, 16))}
                     placeholder="16-digit card number"
-                    className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
+                    className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] font-mono outline-none transition"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-slate-400 font-semibold mb-1">Expiry</label>
+                    <label className="block text-[#848E9C] font-semibold mb-1">Expiry</label>
                     <input
                       type="text"
                       value={expiryDate}
                       onChange={(e) => setExpiryDate(e.target.value)}
                       placeholder="MM/YY"
-                      className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-2 py-2.5 text-slate-200 font-mono outline-none transition"
+                      className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3 py-2.5 text-[#EAECEF] font-mono outline-none transition"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-400 font-semibold mb-1">CVV</label>
+                    <label className="block text-[#848E9C] font-semibold mb-1">CVV</label>
                     <input
                       type="password"
                       value={cvv}
                       onChange={(e) => setCvv(e.target.value.replace(/\D/g, "").slice(0, 3))}
                       placeholder="***"
-                      className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-2 py-2.5 text-slate-200 font-mono outline-none transition"
+                      className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3 py-2.5 text-[#EAECEF] font-mono outline-none transition"
                     />
                   </div>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-slate-400 font-semibold mb-1">UPI PIN (Optional)</label>
-                <input
-                  type="password"
-                  value={upiPin}
-                  onChange={(e) => setUpiPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  placeholder="4 or 6 digit PIN"
-                  className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
-                />
-              </div>
-
-              <div>
-                <label className="block text-slate-400 font-semibold mb-1">UPI ID (Optional)</label>
-                <input
-                  type="text"
-                  value={upiId}
-                  onChange={(e) => setUpiId(e.target.value)}
-                  placeholder="e.g. john@okaxis"
-                  className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition lowercase placeholder:normal-case"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[#848E9C] font-semibold mb-1">UPI PIN (Optional)</label>
+                  <input
+                    type="password"
+                    value={upiPin}
+                    onChange={(e) => setUpiPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="4 or 6 digit PIN"
+                    className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] font-mono outline-none transition"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[#848E9C] font-semibold mb-1">UPI ID (Optional)</label>
+                  <input
+                    type="text"
+                    value={upiId}
+                    onChange={(e) => setUpiId(e.target.value)}
+                    placeholder="e.g. name@okaxis"
+                    className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] font-mono outline-none transition lowercase"
+                  />
+                </div>
               </div>
             </>
           ) : (
             <div>
-              <label className="block text-slate-400 font-semibold mb-1">UPI Address / ID *</label>
+              <label className="block text-[#848E9C] font-semibold mb-1">UPI Address / ID *</label>
               <input
                 type="text"
                 required
                 value={upiId}
                 onChange={(e) => setUpiId(e.target.value)}
-                placeholder="e.g. john@okaxis"
-                className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition lowercase placeholder:normal-case"
+                placeholder="e.g. name@okaxis"
+                className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] font-mono outline-none transition lowercase"
               />
             </div>
           )}
@@ -350,9 +335,9 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-extrabold py-3 px-4 rounded-xl shadow-lg transition duration-200 text-xs mt-2"
+            className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold py-3 px-4 rounded-lg transition text-xs uppercase tracking-wider mt-2"
           >
-            {loading ? "Adding payee details..." : "Save Payee Account"}
+            {loading ? "Saving Payee..." : "Save Payee Account"}
           </button>
         </form>
       </div>

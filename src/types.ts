@@ -6,8 +6,10 @@ export interface User {
   referralCode: string;
   referredBy?: string;
   walletBalance: number;
+  balance?: number;
   totalEarnings: number;
   referralIncome: number;
+  earnedCommission?: number;
   kycStatus: "Pending" | "Approved" | "Not Submitted";
   role: "user" | "admin";
   createdAt: string;
@@ -31,6 +33,7 @@ export interface Transaction {
   username: string;
   type: "deposit" | "withdrawal" | "commission" | "referral" | "usdt_buy" | "usdt_sell";
   amount: number;
+  usdtAmount?: number;
   method?: string;
   utr?: string;
   screenshot?: string;
@@ -48,6 +51,7 @@ export interface Transaction {
   status: "pending" | "approved" | "rejected";
   fundType?: string;
   createdAt: string;
+  approvedAt?: string;
   timeAgo?: string; // For simulation list
 }
 

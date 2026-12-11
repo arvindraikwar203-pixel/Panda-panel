@@ -85,6 +85,14 @@ try {
     DROP INDEX IF EXISTS users_mobile_unique;
     DROP INDEX IF EXISTS users_referral_code_unique;
   `);
+  const userCols = sqlite.prepare("PRAGMA table_info(users)").all() as Array<{ name: string }>;
+  if (!userCols.some(c => c.name === "earned_commission")) {
+    sqlite.exec(`ALTER TABLE users ADD COLUMN earned_commission TEXT NOT NULL DEFAULT '0.00'`);
+  }
+  const txCols = sqlite.prepare("PRAGMA table_info(transactions)").all() as Array<{ name: string }>;
+  if (!txCols.some(c => c.name === "usdt_amount")) {
+    sqlite.exec(`ALTER TABLE transactions ADD COLUMN usdt_amount TEXT`);
+  }
 } catch (err: any) {
   checkAndHealDatabase(err);
 }

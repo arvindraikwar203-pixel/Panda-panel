@@ -58,7 +58,7 @@ export default function Dashboard() {
             Panda Panel<br/>Balance
           </div>
           <div className="bg-emerald-500 text-white text-[9px] font-black px-2.5 py-1 rounded-full uppercase tracking-widest shadow-sm">
-            10% COMMISSION
+            +6% COMMISSION TIER
           </div>
         </div>
         <div className="text-5xl font-black text-white tracking-tight relative z-10">
@@ -148,17 +148,18 @@ export default function Dashboard() {
              <div className="flex-1 overflow-y-auto hide-scrollbar pr-1 space-y-3.5">
                 {transactions.length > 0 ? transactions.map((tx, idx) => {
                   const txDate = parseSafeDate(tx?.createdAt);
-                  const isDeposit = tx?.type === "deposit";
+                  const isCredit = tx?.type === "deposit" || tx?.type === "usdt_sell" || tx?.type === "commission" || tx?.type === "referral";
+                  const txLabel = tx?.type === "usdt_sell" ? "USDT Sell" : tx?.type === "usdt_buy" ? "USDT Buy" : safeString(tx?.type, "transaction");
                   return (
                   <div key={tx?.id || `tx-${idx}`} className="flex justify-between items-center">
                      <div>
-                       <p className="text-white text-[10px] font-bold capitalize tracking-wide">{safeString(tx?.type, "transaction")}</p>
-                       <p className="text-gray-500 text-[8px] font-bold uppercase tracking-widest mt-0.5">{safeString(tx?.status, "pending")}</p>
+                       <p className="text-white text-[10px] font-bold tracking-wide">{txLabel}</p>
+                       <p className="text-gray-500 text-[8px] font-bold uppercase tracking-widest mt-0.5">{safeString(tx?.status, "pending").toUpperCase()}</p>
                      </div>
                      <div className="text-right">
                        <p className="text-gray-500 text-[8px] font-mono mb-0.5 tracking-wider">{txDate ? format(txDate, "HH:mm") : "--:--"}</p>
-                       <p className={cn("text-[10px] font-black tracking-wide", isDeposit ? "text-emerald-500" : "text-[#ff204e]")}>
-                          {isDeposit ? "+" : "-"}₹{safeNumber(tx?.amount, 0).toLocaleString("en-IN")}
+                       <p className={cn("text-[10px] font-black tracking-wide", isCredit ? "text-emerald-500" : "text-[#ff204e]")}>
+                          {isCredit ? "+" : "-"}₹{safeNumber(tx?.amount, 0).toLocaleString("en-IN")}
                        </p>
                      </div>
                   </div>

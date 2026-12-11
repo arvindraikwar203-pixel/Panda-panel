@@ -27,8 +27,10 @@ interface User {
   referralCode: string;
   referredBy?: string;
   walletBalance: number;
+  balance?: number;
   totalEarnings: number;
   referralIncome: number;
+  earnedCommission?: number;
   kycStatus: "Pending" | "Approved" | "Not Submitted";
   role: "user" | "admin";
   createdAt: string;
@@ -51,6 +53,7 @@ interface Transaction {
   username: string;
   type: "deposit" | "withdrawal" | "commission" | "referral" | "usdt_buy" | "usdt_sell";
   amount: number;
+  usdtAmount?: number;
   method?: string; // UPI, QR, Bank, etc.
   utr?: string;
   screenshot?: string; // Base64 or mock image url
@@ -67,6 +70,7 @@ interface Transaction {
   status: "pending" | "approved" | "rejected";
   fundType?: string;
   createdAt: string;
+  approvedAt?: string;
 }
 
 interface BankAccount {
@@ -244,9 +248,11 @@ function mapUser(u: any): User {
   return {
     ...safeUser,
     isOnline: isOnlineOnServer,
-    walletBalance: parseFloat(u.walletBalance || "0"),
-    totalEarnings: parseFloat(u.totalEarnings || "0"),
-    referralIncome: parseFloat(u.referralIncome || "0"),
+    walletBalance: parseFloat(String(u.walletBalance ?? u.balance ?? "0")),
+    balance: parseFloat(String(u.walletBalance ?? u.balance ?? "0")),
+    totalEarnings: parseFloat(String(u.totalEarnings || "0")),
+    referralIncome: parseFloat(String(u.referralIncome || "0")),
+    earnedCommission: parseFloat(String(u.earnedCommission || "0")),
     createdAt: safeIso(u.createdAt),
     lastActive: safeIso(u.lastActive),
     lastLogin: safeIsoOptional(u.lastLogin),
@@ -256,9 +262,11 @@ function mapUser(u: any): User {
 
 function mapTransaction(t: any): Transaction {
   if (!t) return t;
+  const parsedUsdt = t.usdtAmount !== undefined && t.usdtAmount !== null ? parseFloat(String(t.usdtAmount)) : undefined;
   return {
     ...t,
-    amount: parseFloat(t.amount || "0"),
+    amount: parseFloat(String(t.amount || "0")),
+    ...(parsedUsdt !== undefined && Number.isFinite(parsedUsdt) ? { usdtAmount: parsedUsdt } : {}),
     createdAt: safeIso(t.createdAt),
   };
 }
@@ -1304,37 +1312,47 @@ async function startServer() {
   app.post("/api/usdt/sell", catchAsync(async (req, res) => {
     const sessionUser = await getSessionUser(req);
     if (!sessionUser) return res.status(401).json({ error: "Unauthorized" });
-    const { usdtAmount, inrAmount, utr, fundType, bankDetails } = req.body;
-    if (!usdtAmount || isNaN(Number(usdtAmount)) || Number(usdtAmount) < 10) {
-      return res.status(400).json({ error: "Minimum 10 USDT required for exchange" });
+    const { usdtAmount, inrAmount, utr } = req.body;
+    const numericUsdt = Number(usdtAmount);
+    if (!usdtAmount || isNaN(numericUsdt) || numericUsdt <= 0) {
+      return res.status(400).json({ error: "Please enter a valid USDT amount" });
     }
-    if (!inrAmount || isNaN(Number(inrAmount)) || Number(inrAmount) <= 0) {
-      return res.status(400).json({ error: "Invalid INR exchange amount calculated" });
+    const cleanTxid = typeof utr === "string" ? utr.trim() : "";
+    if (!cleanTxid) {
+      return res.status(400).json({ error: "TXID / Transaction Hash is required" });
     }
-    
+
     const user = await queries.getUserById(sessionUser.id);
     if (!user) return res.status(404).json({ error: "User not found" });
 
+    const settings = mapSettings(await queries.getSiteSettings());
+    const fixedRate = Number(settings?.usdtSellRate || settings?.cleanFundRate || 0);
+    const computedInr = fixedRate > 0 ? Number((numericUsdt * fixedRate).toFixed(2)) : Number(inrAmount);
+
+    if (!computedInr || isNaN(computedInr) || computedInr <= 0) {
+      return res.status(400).json({ error: "Invalid INR exchange amount calculated" });
+    }
+
     const transaction: any = {
-      id: "tx-" + Date.now(),
+      id: "tx-usdt-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6),
       userId: user.id,
       username: user.username,
       type: "usdt_sell",
-      amount: Number(inrAmount).toString(),
-      method: "USDT_SALE",
-      utr,
-      fundType,
-      bankDetails: bankDetails || {
-        holderName: user.username,
-        bankName: "USDT Sale",
-        accountNumber: "Platform Wallet",
-        ifsc: "TRC20"
-      },
+      usdtAmount: numericUsdt,
+      amount: computedInr.toString(),
+      method: "USDT_TRC20",
+      utr: cleanTxid,
       status: "pending",
       createdAt: new Date().toISOString()
     };
 
     await saveTransaction(transaction);
+    await logActivity(user.id, "USDT_SELL_SUBMITTED", `Submitted USDT Sell order: ${numericUsdt} USDT (₹${computedInr}) TXID ${cleanTxid}`, {
+      usdtAmount: numericUsdt,
+      inrAmount: computedInr,
+      utr: cleanTxid,
+      txId: transaction.id
+    });
     res.json({ success: true, transaction: mapTransaction(transaction) });
   }));
 
@@ -1548,7 +1566,7 @@ async function startServer() {
 
     if (action === "approve") {
             const tx = await queries.approveDepositTransaction(id, (req as any).user?.id || "admin");
-            if (!tx) return res.status(404).json({ error: "Transaction not found or already processed" });
+            if (!tx) return res.status(400).json({ error: "Transaction not found or already processed" });
             
             let title = "Deposit Approved!";
             let message = `Your deposit of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} has been approved and credited to your wallet.`;
@@ -1558,7 +1576,7 @@ async function startServer() {
               message = `Your USDT purchase request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} has been approved. USDT has been dispatched to your wallet address.`;
             } else if (tx.type === "usdt_sell") {
               title = "USDT Sell Approved!";
-              message = `Your USDT sale request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} has been approved. Payout has been processed to your bank details.`;
+              message = `Your USDT sale request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} has been approved and credited directly to your wallet balance.`;
             }
 
             // Transaction handles balance & commission
@@ -1571,13 +1589,14 @@ async function startServer() {
                 createdAt: new Date().toISOString()
             });
 
-            return res.json({ success: true, transaction: tx });
+            return res.json({ success: true, transaction: mapTransaction(tx) });
         } else {
-            // Rejection doesn't need a complex transaction, just update status
+            // Rejection guard: never reject an already-processed transaction
             const tx = await queries.getTransactionById(id);
             if (!tx) return res.status(404).json({ error: "Transaction not found" });
+            if (tx.status !== "pending") return res.status(400).json({ error: "Transaction already processed" });
 
-            await queries.saveTransaction({
+            const updatedTx = await queries.saveTransaction({
                 ...tx,
                 status: "rejected"
             });
@@ -1590,7 +1609,7 @@ async function startServer() {
               message = `Your USDT purchase request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} was rejected. Please verify the UTR or your receiving wallet address.`;
             } else if (tx.type === "usdt_sell") {
               title = "USDT Sell Rejected";
-              message = `Your USDT sale request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} was rejected. Please verify your receiving bank credentials or UTR.`;
+              message = `Your USDT sale order of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} was rejected. Please verify your TXID hash or contact support.`;
             }
 
             await saveNotification({
@@ -1602,7 +1621,7 @@ async function startServer() {
                 createdAt: new Date().toISOString()
             });
 
-            return res.json({ success: true, transaction: mapTransaction(tx) });
+            return res.json({ success: true, transaction: mapTransaction(updatedTx) });
         }
   }));
 

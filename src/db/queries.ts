@@ -250,8 +250,10 @@ function normalizeUser(u: any): any {
 
     if (u.password_hash !== undefined && u.passwordHash === undefined) normalized.passwordHash = u.password_hash;
     if (u.wallet_balance !== undefined && u.walletBalance === undefined) normalized.walletBalance = u.wallet_balance;
+    if (u.balance !== undefined && u.walletBalance === undefined) normalized.walletBalance = u.balance;
     if (u.total_earnings !== undefined && u.totalEarnings === undefined) normalized.totalEarnings = u.total_earnings;
     if (u.referral_income !== undefined && u.referralIncome === undefined) normalized.referralIncome = u.referral_income;
+    if (u.earned_commission !== undefined && u.earnedCommission === undefined) normalized.earnedCommission = u.earned_commission;
     if (u.kyc_status !== undefined && u.kycStatus === undefined) normalized.kycStatus = u.kyc_status;
     if (u.created_at !== undefined && u.createdAt === undefined) normalized.createdAt = u.created_at;
     if (u.last_active !== undefined && u.lastActive === undefined) normalized.lastActive = u.last_active;
@@ -269,6 +271,7 @@ function normalizeUser(u: any): any {
     normalized.walletBalance = String(normalized.walletBalance ?? "0");
     normalized.totalEarnings = String(normalized.totalEarnings ?? "0");
     normalized.referralIncome = String(normalized.referralIncome ?? "0");
+    normalized.earnedCommission = String(normalized.earnedCommission ?? "0");
 
     const createdAtDate = normalizeDateValue(normalized.createdAt);
     if (createdAtDate) normalized.createdAt = createdAtDate;
@@ -286,6 +289,7 @@ function normalizeTransaction(raw: any): any {
     delete tx._rtdbKey;
 
     if (raw.user_id !== undefined && tx.userId === undefined) tx.userId = raw.user_id;
+    if (raw.usdt_amount !== undefined && tx.usdtAmount === undefined) tx.usdtAmount = raw.usdt_amount;
     if (raw.fund_type !== undefined && tx.fundType === undefined) tx.fundType = raw.fund_type;
     if (raw.bank_details !== undefined && tx.bankDetails === undefined) tx.bankDetails = raw.bank_details;
     if (raw.created_at !== undefined && tx.createdAt === undefined) tx.createdAt = raw.created_at;
@@ -668,6 +672,7 @@ async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false
         if (userData.walletBalance !== undefined) mapped.walletBalance = String(userData.walletBalance);
         if (userData.totalEarnings !== undefined) mapped.totalEarnings = String(userData.totalEarnings);
         if (userData.referralIncome !== undefined) mapped.referralIncome = String(userData.referralIncome);
+        if (userData.earnedCommission !== undefined) mapped.earnedCommission = String(userData.earnedCommission);
 
         if (userData.kycStatus !== undefined) mapped.kycStatus = userData.kycStatus;
         if (userData.role !== undefined) mapped.role = userData.role;
@@ -704,6 +709,7 @@ async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false
             if (mapped.walletBalance === undefined) mapped.walletBalance = "0.00";
             if (mapped.totalEarnings === undefined) mapped.totalEarnings = "0.00";
             if (mapped.referralIncome === undefined) mapped.referralIncome = "0.00";
+            if (mapped.earnedCommission === undefined) mapped.earnedCommission = "0.00";
             if (mapped.kycStatus === undefined) mapped.kycStatus = "Not Submitted";
             if (mapped.role === undefined) mapped.role = "user";
             if (mapped.createdAt === undefined) mapped.createdAt = new Date();
@@ -832,7 +838,7 @@ export async function deleteUser(id: string) {
 export async function updateUserBalance(id: string, amount: number) {
     const user = (await getUserById(id)) || (await readSQLiteUserById(id));
     if (!user) return null;
-    const currentBalance = parseFloat(user.walletBalance || "0");
+    const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
     const newBalance = (currentBalance + amount).toFixed(2);
 
     try {
@@ -844,7 +850,7 @@ export async function updateUserBalance(id: string, amount: number) {
     if (rtdb) {
         try {
             await withRtdbTimeout(
-                update(ref(rtdb, `users/${id}`), { walletBalance: newBalance }),
+                update(ref(rtdb, `users/${id}`), { walletBalance: newBalance, balance: Number(newBalance) }),
                 "updateUserBalance"
             );
         } catch (rtdbErr: any) {
@@ -852,7 +858,7 @@ export async function updateUserBalance(id: string, amount: number) {
         }
     }
 
-    const updatedUser = { ...user, walletBalance: newBalance };
+    const updatedUser = { ...user, walletBalance: newBalance, balance: Number(newBalance) };
     patchUserInCaches(id, updatedUser);
     return normalizeUser(updatedUser);
 }
@@ -931,6 +937,7 @@ async function dualWriteTransactionToSQLite(id: string, txData: any, isUpdate = 
         if (txData.username !== undefined) mapped.username = txData.username;
         if (txData.type !== undefined) mapped.type = txData.type;
         if (txData.amount !== undefined) mapped.amount = String(txData.amount);
+        if (txData.usdtAmount !== undefined) mapped.usdtAmount = txData.usdtAmount !== null ? String(txData.usdtAmount) : null;
         if (txData.method !== undefined) mapped.method = txData.method;
         if (txData.utr !== undefined) mapped.utr = txData.utr;
         if (txData.screenshot !== undefined) mapped.screenshot = txData.screenshot;
@@ -1015,79 +1022,135 @@ export async function updateTransaction(id: string, data: any) {
     return (await getTransactionById(id)) || { id, ...updateData };
 }
 
+const processingApprovalIds = new Set<string>();
+
 export async function approveDepositTransaction(id: string, _adminId: string) {
-    const tx = await getTransactionById(id);
-    if (!tx || tx.status !== "pending") return null;
+    if (!id || processingApprovalIds.has(id)) return null;
+    processingApprovalIds.add(id);
 
-    const user = await getUserById(tx.userId);
-    if (!user) return null;
+    try {
+        const tx = await getTransactionById(id);
+        if (!tx || tx.status !== "pending") return null;
 
-    if (tx.type === "deposit") {
-        const currentBalance = parseFloat(user.walletBalance || "0");
-        const currentEarnings = parseFloat(user.totalEarnings || "0");
-        const txAmount = parseFloat(tx.amount || "0");
+        const user = await getUserById(tx.userId);
+        if (!user) return null;
 
-        const newBalance = (currentBalance + txAmount).toFixed(2);
-        const newEarnings = (currentEarnings + txAmount).toFixed(2);
+        if (tx.type === "deposit") {
+            const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
+            const currentEarnings = parseFloat(String(user.totalEarnings || "0"));
+            const txAmount = parseFloat(String(tx.amount || "0"));
 
-        await updateUser(user.id, {
-            walletBalance: newBalance,
-            totalEarnings: newEarnings
-        });
+            const newBalance = (currentBalance + txAmount).toFixed(2);
+            const newEarnings = (currentEarnings + txAmount).toFixed(2);
 
-        if (user.referredBy) {
-            const referrer = await getUserByReferralCode(user.referredBy);
-            if (referrer) {
-                const depositAmount = parseFloat(tx.amount || "0");
-                const commissionAmount = depositAmount * 0.01;
+            await updateUser(user.id, {
+                walletBalance: newBalance,
+                balance: Number(newBalance),
+                totalEarnings: newEarnings
+            });
 
-                const userTxs = await getUserTransactions(user.id);
-                const hasApprovedDeposit = userTxs.some(
-                    (t: any) => t.type === "deposit" && t.status === "approved" && t.id !== id
-                );
+            if (user.referredBy) {
+                const referrer = await getUserByReferralCode(user.referredBy);
+                if (referrer) {
+                    const depositAmount = parseFloat(String(tx.amount || "0"));
+                    const commissionAmount = depositAmount * 0.01;
 
-                const activeTimeBonus = hasApprovedDeposit ? 0 : 200;
-                const totalCommission = commissionAmount + activeTimeBonus;
+                    const userTxs = await getUserTransactions(user.id);
+                    const hasApprovedDeposit = userTxs.some(
+                        (t: any) => t.type === "deposit" && t.status === "approved" && t.id !== id
+                    );
 
-                if (totalCommission > 0) {
-                    const referrerBalance = parseFloat(referrer.walletBalance || "0");
-                    const referrerIncome = parseFloat(referrer.referralIncome || "0");
+                    const activeTimeBonus = hasApprovedDeposit ? 0 : 200;
+                    const totalCommission = commissionAmount + activeTimeBonus;
 
-                    const newReferrerBalance = (referrerBalance + totalCommission).toFixed(2);
-                    const newReferrerIncome = (referrerIncome + totalCommission).toFixed(2);
+                    if (totalCommission > 0) {
+                        const referrerBalance = parseFloat(String(referrer.walletBalance ?? referrer.balance ?? "0"));
+                        const referrerIncome = parseFloat(String(referrer.referralIncome || "0"));
 
-                    await updateUser(referrer.id, {
-                        walletBalance: newReferrerBalance,
-                        referralIncome: newReferrerIncome
-                    });
+                        const newReferrerBalance = (referrerBalance + totalCommission).toFixed(2);
+                        const newReferrerIncome = (referrerIncome + totalCommission).toFixed(2);
 
-                    const commTxId = "tx-comm-" + Date.now() + Math.random().toString(36).substring(2, 5);
-                    await createTransaction({
-                        id: commTxId,
-                        userId: referrer.id,
-                        username: referrer.username,
-                        type: "commission",
-                        amount: totalCommission.toString(),
-                        method: "Referral Commission",
-                        status: "approved",
-                        createdAt: new Date()
-                    });
+                        await updateUser(referrer.id, {
+                            walletBalance: newReferrerBalance,
+                            balance: Number(newReferrerBalance),
+                            referralIncome: newReferrerIncome
+                        });
 
-                    const notifId = "notif-comm-" + Date.now();
-                    await saveNotification({
-                        id: notifId,
-                        userId: referrer.id,
-                        title: "Commission Earned!",
-                        message: `You earned ₹${totalCommission.toFixed(2)} from ${user.username}'s deposit${activeTimeBonus > 0 ? " (includes Active Time Bonus)" : ""}.`,
-                        read: false,
-                        createdAt: new Date()
-                    });
+                        const commTxId = "tx-comm-" + Date.now() + Math.random().toString(36).substring(2, 5);
+                        await createTransaction({
+                            id: commTxId,
+                            userId: referrer.id,
+                            username: referrer.username,
+                            type: "commission",
+                            amount: totalCommission.toString(),
+                            method: "Referral Commission",
+                            status: "approved",
+                            createdAt: new Date()
+                        });
+
+                        const notifId = "notif-comm-" + Date.now();
+                        await saveNotification({
+                            id: notifId,
+                            userId: referrer.id,
+                            title: "Commission Earned!",
+                            message: `You earned ₹${totalCommission.toFixed(2)} from ${user.username}'s deposit${activeTimeBonus > 0 ? " (includes Active Time Bonus)" : ""}.`,
+                            read: false,
+                            createdAt: new Date()
+                        });
+                    }
                 }
             }
-        }
-    }
 
-    return await updateTransaction(id, { status: "approved" });
+            return await updateTransaction(id, { status: "approved" });
+        }
+
+        if (tx.type === "usdt_sell") {
+            const txAmount = parseFloat(String(tx.amount || "0"));
+            if (!Number.isFinite(txAmount) || txAmount <= 0) return null;
+
+            const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
+            const newBalance = (currentBalance + txAmount).toFixed(2);
+
+            const currentEarnings = parseFloat(String(user.totalEarnings || "0"));
+            const newEarnings = (currentEarnings + txAmount).toFixed(2);
+
+            const existingComm =
+                user.earnedCommission !== undefined && user.earnedCommission !== null
+                    ? parseFloat(String(user.earnedCommission || "0"))
+                    : Number((currentBalance * 0.06).toFixed(2));
+            const addedComm = Number((txAmount * 0.06).toFixed(2));
+            const newEarnedCommission = (existingComm + addedComm).toFixed(2);
+
+            await updateUser(user.id, {
+                walletBalance: newBalance,
+                balance: Number(newBalance),
+                totalEarnings: newEarnings,
+                earnedCommission: newEarnedCommission
+            });
+
+            const approvedNow = new Date();
+            const updatedTx = await updateTransaction(id, {
+                status: "approved",
+                createdAt: approvedNow,
+                approvedAt: approvedNow.toISOString()
+            });
+
+            await addUserActivityLog({
+                id: "act-usdt-app-" + Date.now(),
+                userId: user.id,
+                activityType: "USDT_SELL_APPROVED",
+                activityDescription: `USDT Sell approved (+₹${txAmount.toFixed(2)}) with 6% commission updated`,
+                createdAt: approvedNow,
+                metadata: { txId: id, usdtAmount: tx.usdtAmount, inrAmount: txAmount, addedCommission: addedComm }
+            });
+
+            return updatedTx;
+        }
+
+        return await updateTransaction(id, { status: "approved" });
+    } finally {
+        processingApprovalIds.delete(id);
+    }
 }
 
 

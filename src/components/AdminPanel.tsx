@@ -175,6 +175,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
   const [editLiveActivityEnabled, setEditLiveActivityEnabled] = useState(true);
   const [editAdminBanks, setEditAdminBanks] = useState<any[]>([]);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   // Permanent Activity Logs State
   const [activityLogs, setActivityLogs] = useState<any[]>([]);
@@ -318,14 +319,17 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
 
   const handleDepositAction = async (txId: string, action: "approve" | "reject") => {
     setActionLoadingId(txId);
-    // Optimistically update local stats so the card disappears immediately
+    // Optimistically update local stats so the pending badge updates immediately
     setStats(prev => {
       if (!prev) return prev;
+      const targetTx = prev.transactions.find(t => t.id === txId);
+      const isUsdt = targetTx?.type === "usdt_buy" || targetTx?.type === "usdt_sell";
       const newStatus = action === "approve" ? "approved" : "rejected";
       const updatedTxs = prev.transactions.map(t => t.id === txId ? { ...t, status: newStatus as any } : t);
       return { 
         ...prev, 
-        pendingDeposits: Math.max(0, prev.pendingDeposits - 1),
+        pendingDeposits: isUsdt ? prev.pendingDeposits : Math.max(0, prev.pendingDeposits - 1),
+        pendingUsdt: isUsdt ? Math.max(0, prev.pendingUsdt - 1) : prev.pendingUsdt,
         transactions: updatedTxs 
       };
     });
@@ -341,9 +345,12 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
       });
       if (response.ok) {
         handleRefreshAll();
+      } else {
+        handleRefreshAll();
       }
     } catch (err) {
       console.error(err);
+      handleRefreshAll();
     } finally {
       setActionLoadingId(null);
     }
@@ -516,10 +523,13 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSettingsError(null);
+    setSettingsSuccess(null);
     try {
       const activeBank = editAdminBanks.find(b => b.isActive);
       const upiVal = editUpi.trim() || activeBank?.upiId || "";
       const qrVal = editQrCodeUrl.trim() || activeBank?.qrCodeUrl || "";
+      const fixedUsdtRate = Number(editUsdtSellRate) || 90;
 
       // Sync active bank with typed values
       const syncBanks = editAdminBanks.map(b => b.isActive ? {
@@ -539,29 +549,28 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
           qrCodeUrl: qrVal,
           minDeposit: Number(editMinDeposit),
           minWithdraw: Number(editMinWithdraw),
-          usdtBuyRate: Number(editUsdtBuyRate),
-          usdtSellRate: Number(editUsdtSellRate),
-          cleanFundRate: Number(editCleanFundRate),
-          stockFundRate: Number(editStockFundRate),
-          ratFundRate: Number(editRatFundRate),
-          usdtWalletAddress: editUsdtWallet,
+          usdtBuyRate: Number(editUsdtBuyRate) || fixedUsdtRate,
+          usdtSellRate: fixedUsdtRate,
+          cleanFundRate: fixedUsdtRate,
+          stockFundRate: fixedUsdtRate,
+          ratFundRate: fixedUsdtRate,
+          usdtWalletAddress: editUsdtWallet.trim(),
           depositEnabled: editDepositEnabled,
           liveActivityEnabled: editLiveActivityEnabled,
           adminBanks: syncBanks
         })
       });
       if (response.ok) {
-        const data = await response.json().catch(() => ({}));
         setSettingsSuccess("Site config credentials refreshed and saved permanently!");
         fetchSettings();
         setTimeout(() => setSettingsSuccess(null), 4000);
       } else {
         const data = await response.json().catch(() => ({}));
-        alert(data.error || "Failed to save settings. Please try again.");
+        setSettingsError(data.error || "Failed to save settings. Please try again.");
       }
     } catch (err: any) {
       console.error(err);
-      alert("Error saving settings: " + (err?.message || "Network error"));
+      setSettingsError("Error saving settings: " + (err?.message || "Network error"));
     }
   };
 
@@ -632,6 +641,13 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
   const rejectedWithdrawalsList = allWithdrawalsList.filter(t => t?.status === "rejected");
   const pendingWithdrawalsList = allWithdrawalsList.filter(t => t?.status === "pending");
   const pendingUsdtList = safeTransactions.filter(t => (t?.type === "usdt_buy" || t?.type === "usdt_sell") && t?.status === "pending");
+  const allUsdtList = safeTransactions
+    .filter(t => t?.type === "usdt_buy" || t?.type === "usdt_sell")
+    .sort((a, b) => {
+      if (a?.status === "pending" && b?.status !== "pending") return -1;
+      if (a?.status !== "pending" && b?.status === "pending") return 1;
+      return getSafeTimestamp(b?.createdAt) - getSafeTimestamp(a?.createdAt);
+    });
   const allHistoryList = safeTransactions;
 
   const filteredWithdrawals = allWithdrawalsList.filter(tx => {
@@ -1645,6 +1661,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
           </h3>
 
           {settingsSuccess && <div className="p-2.5 bg-green-950/40 border border-green-900/40 text-green-300 rounded-xl text-[10px] font-black uppercase tracking-wider">{settingsSuccess}</div>}
+          {settingsError && <div className="p-2.5 bg-red-950/40 border border-red-900/40 text-red-300 rounded-xl text-[10px] font-black uppercase tracking-wider">{settingsError}</div>}
 
           <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
             <div className="flex items-center justify-between p-4 bg-[#05070D] border border-slate-800/60 rounded-2xl mb-4">
@@ -1756,75 +1773,32 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800/60 text-[10px] font-black uppercase">
+            <div className="space-y-3 pt-3 border-t border-slate-800/60 text-[10px] font-black uppercase">
+              <div className="text-red-500 tracking-wider">USDT Exchange Settings (Single Fixed Rate &amp; TRC20 Wallet)</div>
               <div>
-                <label className="block text-slate-400 mb-1">Clean Fund Rate (₹)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  value={editCleanFundRate}
-                  onChange={(e) => setEditCleanFundRate(e.target.value)}
-                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1 font-black uppercase">Stock Fund Rate (₹)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  value={editStockFundRate}
-                  onChange={(e) => setEditStockFundRate(e.target.value)}
-                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1 font-black uppercase">Rat Fund Rate (₹)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  value={editRatFundRate}
-                  onChange={(e) => setEditRatFundRate(e.target.value)}
-                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1 font-black uppercase">USDT Sell Rate (₹)</label>
+                <label className="block text-slate-400 mb-1">Fixed USDT Sell Rate (₹ per USDT)</label>
                 <input
                   type="number"
                   step="0.01"
                   required
                   value={editUsdtSellRate}
                   onChange={(e) => setEditUsdtSellRate(e.target.value)}
+                  placeholder="90.00"
                   className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
                 />
               </div>
-            </div>
 
-            <div className="pt-2 text-[10px] font-black uppercase">
-              <label className="block text-slate-400 mb-1">Base USDT Buy Rate (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={editUsdtBuyRate}
-                onChange={(e) => setEditUsdtBuyRate(e.target.value)}
-                className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
-              />
-            </div>
-
-            <div className="text-[10px] font-black uppercase">
-              <label className="block text-slate-400 mb-1">USDT Wallet Address (TRC20)</label>
-              <input
-                type="text"
-                required
-                value={editUsdtWallet}
-                onChange={(e) => setEditUsdtWallet(e.target.value)}
-                placeholder="TRC20 Wallet Address"
-                className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
-              />
+              <div>
+                <label className="block text-slate-400 mb-1">USDT Wallet Address (TRC20)</label>
+                <input
+                  type="text"
+                  required
+                  value={editUsdtWallet}
+                  onChange={(e) => setEditUsdtWallet(e.target.value)}
+                  placeholder="TRC20 Wallet Address"
+                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
+                />
+              </div>
             </div>
 
             <div className="flex items-center justify-between p-4 bg-[#05070D] border border-slate-800/60 rounded-2xl mt-2">
@@ -1866,70 +1840,97 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
 
       {tab === "usdt" && (
         <div className="space-y-4">
-          <h3 className="text-[10px] font-black uppercase text-red-500 tracking-wider">Awaiting USDT Exchange Actions ({pendingUsdtList.length})</h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-[10px] font-black uppercase text-red-500 tracking-wider">
+              USDT Orders ({pendingUsdtList.length} Pending &bull; {allUsdtList.length} Total)
+            </h3>
+          </div>
 
-          {pendingUsdtList.length === 0 ? (
+          {allUsdtList.length === 0 ? (
             <div className="p-6 bg-[#0D1425] border border-slate-800/50 rounded-[24px] text-center text-xs font-bold text-slate-500">
-              No pending USDT requests. All good!
+              No USDT orders found.
             </div>
           ) : (
-            pendingUsdtList.map((tx) => (
-              <div key={tx.id} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-4 shadow-xl">
-                <div className="flex justify-between items-start text-xs border-b border-slate-800 pb-3">
-                  <div>
-                    <div className="font-bold text-slate-100 text-sm flex items-center gap-2">
-                      <Zap className="w-4 h-4 text-red-500 animate-pulse" />
-                      <span className="font-black text-xs uppercase tracking-wider">{tx.type === "usdt_buy" ? "BUY USDT" : "SELL USDT"}</span>
-                    </div>
-                    <div className="font-black text-slate-200 mt-1.5 text-sm font-mono">₹{safeNumber(tx?.amount, 0).toLocaleString()}</div>
-                    <span className="text-[10px] text-slate-500 block mt-0.5 font-bold uppercase">User: <strong className="text-red-500">{safeString(tx?.username, "User")}</strong></span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[8px] font-mono bg-[#05070D] border border-slate-800 px-2.5 py-1 text-slate-400 rounded-lg uppercase tracking-wider font-black">{safeString(tx?.type, "usdt").replace(/_/g, " ")}</span>
-                    <span className="text-[9px] block text-slate-500 mt-1 font-bold">{formatSafeDateTime(tx?.createdAt)}</span>
-                  </div>
-                </div>
+            allUsdtList.map((tx) => {
+              const inrVal = safeNumber(tx?.amount, 0);
+              const fallbackRate = safeNumber(settings?.usdtSellRate, 90) || 90;
+              const usdtVal =
+                tx?.usdtAmount !== undefined && tx?.usdtAmount !== null
+                  ? safeNumber(tx.usdtAmount, 0)
+                  : Number((inrVal / fallbackRate).toFixed(2));
+              const statusStr = safeString(tx?.status, "pending").toLowerCase();
+              const isPending = statusStr === "pending";
 
-                <div className="space-y-2.5 text-xs">
-                  <div className="text-slate-400 font-bold uppercase text-[9px] tracking-wider">TXID / UTR / Ref: <span className="font-mono font-black text-red-400 select-all">{tx.utr}</span></div>
-                  {tx.bankDetails && (
-                    <div className="p-4 bg-[#05070D]/50 border border-slate-800/60 rounded-2xl space-y-1.5 mt-2 font-bold text-[10px]">
-                      <div className="text-[8px] font-black text-slate-500 uppercase tracking-wider mb-1">Payout Destination</div>
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-                        <div className="text-slate-400">Holder: <span className="text-slate-200 font-black">{tx.bankDetails.holderName}</span></div>
-                        <div className="text-slate-400">Bank: <span className="text-slate-200 font-black">{tx.bankDetails.bankName}</span></div>
-                        <div className="text-slate-400">Acc: <span className="text-slate-200 font-black font-mono">{tx.bankDetails.accountNumber}</span></div>
-                        <div className="text-slate-400">IFSC: <span className="text-slate-200 font-black font-mono uppercase">{tx.bankDetails.ifsc}</span></div>
+              return (
+                <div key={tx.id} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-4 shadow-xl">
+                  <div className="flex justify-between items-start text-xs border-b border-slate-800 pb-3">
+                    <div>
+                      <div className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                        <Zap className={`w-4 h-4 ${isPending ? "text-red-500 animate-pulse" : "text-slate-400"}`} />
+                        <span className="font-black text-xs uppercase tracking-wider">
+                          {tx.type === "usdt_buy" ? "BUY USDT" : "USDT SELL"}
+                        </span>
                       </div>
-                      {tx.bankDetails.upiId && (
-                        <div className="text-slate-400 pt-1.5 border-t border-slate-800/60 mt-1.5 text-[9px]">
-                          UPI ID: <span className="text-red-400 font-black select-all">{tx.bankDetails.upiId}</span>
-                        </div>
-                      )}
+                      <span className="text-[10px] text-slate-400 block mt-1.5 font-bold uppercase">
+                        User: <strong className="text-red-400">{safeString(tx?.username, "User")}</strong>
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span
+                        className={`text-[9px] px-2.5 py-1 rounded-lg uppercase tracking-wider font-black border ${
+                          statusStr === "approved"
+                            ? "bg-green-500/10 text-green-400 border-green-500/20"
+                            : statusStr === "rejected"
+                            ? "bg-red-500/10 text-red-400 border-red-500/20"
+                            : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                        }`}
+                      >
+                        {statusStr.toUpperCase()}
+                      </span>
+                      <span className="text-[9px] block text-slate-500 mt-1.5 font-bold">{formatSafeDateTime(tx?.createdAt)}</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 bg-[#05070D] border border-slate-800/60 rounded-2xl p-3.5 text-xs">
+                    <div>
+                      <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block">USDT Amount</span>
+                      <span className="text-sm font-mono font-black text-slate-100 tabular-nums">{usdtVal.toLocaleString("en-IN", { maximumFractionDigits: 4 })} USDT</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block">INR Amount</span>
+                      <span className="text-sm font-mono font-black text-green-400 tabular-nums">₹{inrVal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#05070D] border border-slate-800/60 rounded-xl p-3 text-xs">
+                    <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">TXID / Transaction Hash</span>
+                    <span className="font-mono font-bold text-red-400 break-all select-all">{safeString(tx?.utr, "N/A")}</span>
+                  </div>
+
+                  {isPending && (
+                    <div className="flex gap-2 text-[10px] font-black uppercase tracking-wider pt-1">
+                      <button
+                        disabled={actionLoadingId === tx.id}
+                        onClick={() => handleDepositAction(tx.id, "approve")}
+                        className="flex-1 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 text-white py-2.5 rounded-xl transition flex justify-center items-center gap-1 active:scale-95 shadow-md disabled:opacity-60"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>{actionLoadingId === tx.id ? "Processing..." : "Approve"}</span>
+                      </button>
+                      <button
+                        disabled={actionLoadingId === tx.id}
+                        onClick={() => handleDepositAction(tx.id, "reject")}
+                        className="px-4 py-2.5 bg-[#05070D] hover:bg-red-500/10 border border-slate-800 hover:border-red-500/20 text-slate-400 hover:text-red-400 rounded-xl transition flex items-center gap-1 active:scale-95 shadow-md disabled:opacity-60"
+                        title="Reject"
+                      >
+                        <X className="w-4 h-4" />
+                        <span>Reject</span>
+                      </button>
                     </div>
                   )}
                 </div>
-
-                <div className="flex gap-2 text-[10px] font-black uppercase tracking-wider pt-2">
-                  <button
-                    disabled={actionLoadingId === tx.id}
-                    onClick={() => handleDepositAction(tx.id, "approve")}
-                    className="flex-1 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 text-white py-2.5 rounded-xl transition flex justify-center items-center gap-1 active:scale-95 shadow-md"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>Approve</span>
-                  </button>
-                  <button
-                    disabled={actionLoadingId === tx.id}
-                    onClick={() => handleDepositAction(tx.id, "reject")}
-                    className="p-2.5 bg-[#05070D] hover:bg-red-500/10 border border-slate-800 hover:border-red-500/20 text-slate-400 hover:text-red-450 rounded-xl transition active:scale-95 shadow-md"
-                    title="Reject"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -1968,9 +1969,9 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                       </td>
                       <td className="px-5 py-3">
                         <span className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase ${
-                          tx?.type === "deposit" || tx?.type === "usdt_buy" ? "text-green-400 bg-green-500/10" : "text-red-400 bg-red-500/10"
+                          tx?.type === "deposit" || tx?.type === "usdt_buy" || tx?.type === "usdt_sell" ? "text-green-400 bg-green-500/10" : "text-red-400 bg-red-500/10"
                         }`}>
-                          {safeString(tx?.type, "tx")}
+                          {tx?.type === "usdt_sell" ? "USDT Sell" : safeString(tx?.type, "tx")}
                         </span>
                       </td>
                       <td className="px-5 py-3 font-mono font-black text-slate-100">

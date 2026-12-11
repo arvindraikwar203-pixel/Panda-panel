@@ -391,17 +391,17 @@ export default function App() {
 
   const unreadCount = Array.isArray(notifications) ? notifications.filter(n => n && !n.read).length : 0;
 
-  // 10% Deduction and Earned Commission Logic
+  // 6% Deduction and Earned Commission Logic
   const tickerDeposits = (activities || []).filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
   const tickerWithdrawals = (activities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
   const tickerVolume = tickerDeposits + tickerWithdrawals;
-  const tickerCommissionRaw = tickerVolume * 0.1;
+  const tickerCommissionRaw = tickerVolume * 0.06;
   const hasMinDeposit = (transactions || []).some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
   const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
   const pandaBalanceDisplay = hasMinDeposit ? ((tickerDeposits - tickerWithdrawals) - tickerCommissionRaw) : 0;
 
   const baseBoardBalance = user ? (safeNumber(user.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0)) : 0;
-  const boardBalanceDeduction = baseBoardBalance * 0.10;
+  const boardBalanceDeduction = baseBoardBalance * 0.06;
   const displayEarnedCommission = user ? (safeNumber(user.referralIncome, 0) + tickerCommission + boardBalanceDeduction) : 0;
 
   const urlParams = new URLSearchParams(window.location.search);
