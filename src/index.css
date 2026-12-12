@@ -14,8 +14,8 @@
 @layer base {
   html,
   body {
-    background-color: #0B0E11;
-    color: #EAECEF;
+    background-color: #000000;
+    color: #e2e8f0;
     font-family: var(--font-sans);
     color-scheme: dark;
   }
@@ -27,16 +27,16 @@
 }
 
 .custom-scrollbar::-webkit-scrollbar-track {
-  background: #0B0E11;
+  background: #05070D;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: #2B3139;
+  background: #1e293b;
   border-radius: 9999px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: #474D57;
+  background: #334155;
 }
 
 .scrollbar-none::-webkit-scrollbar {

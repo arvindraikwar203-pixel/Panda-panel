@@ -112,30 +112,31 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
   const activeReplies = Array.isArray(activeTicket?.replies) ? activeTicket.replies.filter(Boolean) : [];
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-3 bg-[#161A1E] border border-[#2B3139] p-4 rounded-xl">
+    <div className="space-y-5">
+      <div className="flex items-center gap-3 bg-[#0D1425] border border-slate-800/50 p-4 rounded-[20px]">
         <button
           type="button"
           onClick={onBack}
-          className="p-2 bg-[#0B0E11] hover:bg-[#1E2329] border border-[#2B3139] rounded-lg text-[#EAECEF] transition"
+          className="p-2 bg-[#05070D] hover:bg-slate-900 border border-slate-800 rounded-xl text-slate-300 hover:text-white transition active:scale-95"
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
+        <div className="w-9 h-9 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border border-red-500/30 text-white font-black text-xs tracking-wider shrink-0 shadow-md">PP</div>
         <div>
-          <h2 className="text-sm font-bold text-[#EAECEF] uppercase tracking-wider">PRIORITY SUPPORT DESK</h2>
-          <p className="text-[11px] text-[#848E9C]">24/7 Treasury Resolution &amp; Ticket Dispatch</p>
+          <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">PRIORITY SUPPORT DESK</h2>
+          <p className="text-[10px] text-slate-400 font-bold uppercase">24/7 Support Resolution &amp; Ticket Dispatch</p>
         </div>
       </div>
 
       {error && (
-        <div className="p-3 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-xl text-[#F6465D] text-xs font-medium flex items-center gap-2">
+        <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {success && (
-        <div className="p-3 bg-[#0ECB81]/10 border border-[#0ECB81]/30 rounded-xl text-[#0ECB81] text-xs font-medium">
+        <div className="p-3 bg-green-500/10 border border-green-500/20 rounded-xl text-green-300 text-xs font-bold">
           {success}
         </div>
       )}
@@ -145,41 +146,41 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
         href={safeString(settings?.telegramSupport, "https://t.me")}
         target="_blank"
         rel="noopener noreferrer"
-        className="bg-[#161A1E] hover:bg-[#1E2329] border border-[#2B3139] hover:border-[#FCD535]/40 rounded-xl p-4 flex items-center justify-between transition"
+        className="bg-[#0D1425] hover:bg-[#0D1425]/80 border border-slate-800/50 hover:border-red-500/40 rounded-[20px] p-4 flex items-center justify-between transition shadow-lg"
       >
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[#0B0E11] border border-[#2B3139] flex items-center justify-center text-[#FCD535]">
+          <div className="w-9 h-9 rounded-xl bg-[#05070D] border border-slate-800 flex items-center justify-center text-red-500">
             <MessageCircle className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-xs font-bold text-[#EAECEF] uppercase tracking-wider">Official Telegram Desk</div>
-            <div className="text-[11px] text-[#848E9C]">Direct officer response channel</div>
+            <div className="text-xs font-black text-slate-100 uppercase tracking-wider">Official Telegram Desk</div>
+            <div className="text-[10px] text-slate-400 font-bold uppercase">Direct support officer channel</div>
           </div>
         </div>
-        <span className="text-[11px] font-bold text-[#FCD535] uppercase">Open Chat</span>
+        <span className="text-[10px] font-black text-red-400 bg-red-500/10 border border-red-500/20 px-3 py-1 rounded-lg uppercase tracking-wider">Open Chat</span>
       </a>
 
       {activeTicketId && activeTicket ? (
-        <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl p-5 space-y-4">
-          <div className="flex justify-between items-center pb-3 border-b border-[#2B3139]">
+        <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl space-y-4">
+          <div className="flex justify-between items-center pb-3 border-b border-slate-800/60">
             <div>
-              <span className="text-[10px] uppercase font-bold text-[#FCD535] tracking-wider block">Ticket Subject</span>
-              <h4 className="font-bold text-[#EAECEF] text-xs mt-0.5">{activeTicket.subject}</h4>
+              <span className="text-[10px] uppercase font-black text-red-500 tracking-wider block">Ticket Subject</span>
+              <h4 className="font-bold text-slate-100 text-xs mt-0.5">{activeTicket.subject}</h4>
             </div>
             <button
               type="button"
               onClick={() => setActiveTicketId(null)}
-              className="text-[11px] font-bold uppercase text-[#848E9C] hover:text-[#EAECEF] bg-[#0B0E11] border border-[#2B3139] px-3 py-1.5 rounded-lg"
+              className="text-[10px] font-black uppercase text-slate-300 hover:text-white bg-[#05070D] border border-slate-800 px-3 py-1.5 rounded-xl transition"
             >
               Back
             </button>
           </div>
 
           <div className="space-y-3 max-h-64 overflow-y-auto pr-1 text-xs custom-scrollbar">
-            <div className="bg-[#0B0E11] border border-[#2B3139] rounded-lg p-3.5 max-w-[85%]">
-              <span className="text-[10px] text-[#FCD535] font-bold uppercase tracking-wider block mb-1">My Inquiry</span>
-              <p className="leading-relaxed text-[#EAECEF]">{activeTicket.message}</p>
-              <span className="text-[10px] text-[#848E9C] block mt-2 font-mono">
+            <div className="bg-[#05070D] border border-slate-800/60 rounded-2xl p-3.5 max-w-[85%]">
+              <span className="text-[10px] text-red-500 font-black uppercase tracking-wider block mb-1">My Inquiry</span>
+              <p className="leading-relaxed text-slate-200">{activeTicket.message}</p>
+              <span className="text-[10px] text-slate-500 block mt-2 font-mono">
                 {formatSafeDate(activeTicket.createdAt)}
               </span>
             </div>
@@ -187,113 +188,113 @@ export default function SupportCenter({ settings, onBack, token }: SupportCenter
             {activeReplies.map((reply, index) => (
               <div
                 key={index}
-                className={`p-3.5 rounded-lg max-w-[85%] text-xs border ${
+                className={`p-3.5 rounded-2xl max-w-[85%] text-xs border ${
                   reply?.sender === "admin"
-                    ? "bg-[#0ECB81]/5 text-[#EAECEF] ml-auto border-[#0ECB81]/30"
-                    : "bg-[#0B0E11] text-[#EAECEF] border-[#2B3139]"
+                    ? "bg-green-500/5 text-slate-200 ml-auto border-green-500/20"
+                    : "bg-[#05070D] text-slate-200 border-slate-800/60"
                 }`}
               >
-                <span className={`text-[10px] font-bold uppercase tracking-wider block mb-1 ${
-                  reply?.sender === "admin" ? "text-[#0ECB81]" : "text-[#FCD535]"
+                <span className={`text-[10px] font-black uppercase tracking-wider block mb-1 ${
+                  reply?.sender === "admin" ? "text-green-400" : "text-red-500"
                 }`}>
-                  {reply?.sender === "admin" ? "Treasury Officer" : "My Response"}
+                  {reply?.sender === "admin" ? "Support Officer" : "My Response"}
                 </span>
                 <p className="leading-relaxed">{safeString(reply?.message)}</p>
-                <span className="text-[10px] text-[#848E9C] block mt-2 font-mono">
+                <span className="text-[10px] text-slate-500 block mt-2 font-mono">
                   {formatSafeDate(reply?.createdAt)}
                 </span>
               </div>
             ))}
           </div>
 
-          <form onSubmit={handleSendReply} className="flex gap-2 pt-3 border-t border-[#2B3139]">
+          <form onSubmit={handleSendReply} className="flex gap-2 pt-3 border-t border-slate-800/60">
             <input
               type="text"
               required
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
               placeholder="Write a reply..."
-              className="flex-1 bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2 text-xs text-[#EAECEF] outline-none transition"
+              className="flex-1 bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 placeholder:text-slate-600 outline-none transition font-semibold"
             />
             <button
               type="submit"
-              className="px-4 py-2 bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold rounded-lg transition shrink-0"
+              className="px-4 py-2.5 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black rounded-xl transition shrink-0 active:scale-95"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-4 h-4" />
             </button>
           </form>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl p-5 space-y-4">
-            <h3 className="text-xs uppercase font-bold tracking-wider text-[#EAECEF] flex items-center gap-2">
-              <MessageSquarePlus className="w-4 h-4 text-[#FCD535]" /> Submit Support Ticket
+          <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl space-y-4">
+            <h3 className="text-[11px] uppercase font-black tracking-widest text-slate-100 flex items-center gap-2">
+              <MessageSquarePlus className="w-4 h-4 text-red-500" /> Submit Support Ticket
             </h3>
 
             <form onSubmit={handleCreateTicket} className="space-y-3 text-xs">
               <div>
-                <label className="block text-[#848E9C] font-semibold mb-1">Subject *</label>
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Subject *</label>
                 <input
                   type="text"
                   required
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder="e.g. Deposit UTR verification / Payout inquiry"
-                  className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] outline-none transition"
+                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-3.5 py-2.5 text-slate-200 placeholder:text-slate-600 outline-none transition font-semibold"
                 />
               </div>
 
               <div>
-                <label className="block text-[#848E9C] font-semibold mb-1">Message *</label>
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Message *</label>
                 <textarea
                   required
                   rows={3}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   placeholder="Include your username, UTR or transaction reference for faster resolution."
-                  className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] outline-none transition resize-none"
+                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-3.5 py-2.5 text-slate-200 placeholder:text-slate-600 outline-none transition resize-none font-semibold"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold py-2.5 px-4 rounded-lg transition text-xs uppercase tracking-wider"
+                className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 active:scale-95 text-white font-black py-3.5 px-4 rounded-2xl shadow-xl transition text-xs uppercase tracking-wider disabled:opacity-60"
               >
                 {loading ? "Submitting..." : "Register Support Ticket"}
               </button>
             </form>
           </div>
 
-          <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#2B3139] flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-[#FCD535]" />
-              <h3 className="text-xs uppercase font-bold tracking-wider text-[#EAECEF]">
+          <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] shadow-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/60 flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-red-500" />
+              <h3 className="text-[11px] uppercase font-black tracking-widest text-slate-100">
                 Ticket History ({tickets.length})
               </h3>
             </div>
 
-            <div className="divide-y divide-[#2B3139]">
+            <div className="divide-y divide-slate-800/50">
               {tickets.length === 0 ? (
-                <p className="text-xs text-[#848E9C] text-center py-6">No support tickets submitted.</p>
+                <p className="text-xs text-slate-500 font-bold text-center py-6">No support tickets submitted.</p>
               ) : (
                 tickets.map((t, idx) => (
                   <button
                     key={t?.id || `tkt-${idx}`}
                     type="button"
                     onClick={() => t?.id && setActiveTicketId(t.id)}
-                    className="w-full px-4 py-3 hover:bg-[#1E2329] text-left transition flex justify-between items-center gap-3"
+                    className="w-full px-5 py-3.5 hover:bg-[#05070D]/50 text-left transition flex justify-between items-center gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="font-semibold text-[#EAECEF] text-xs truncate">{safeString(t?.subject, "Support Inquiry")}</div>
-                      <p className="text-[11px] text-[#848E9C] truncate mt-0.5">{safeString(t?.message)}</p>
-                      <div className="text-[10px] text-[#848E9C] font-mono mt-1">{formatSafeDate(t?.createdAt)}</div>
+                      <div className="font-bold text-slate-100 text-xs truncate">{safeString(t?.subject, "Support Inquiry")}</div>
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">{safeString(t?.message)}</p>
+                      <div className="text-[10px] text-slate-500 font-mono mt-1">{formatSafeDate(t?.createdAt)}</div>
                     </div>
 
-                    <span className={`text-[10px] px-2.5 py-0.5 rounded border font-bold uppercase shrink-0 ${
+                    <span className={`text-[9px] px-2.5 py-0.5 rounded-full border font-black uppercase tracking-wider shrink-0 ${
                       t?.status === "open"
-                        ? "bg-[#FCD535]/10 text-[#FCD535] border-[#FCD535]/30"
-                        : "bg-[#0ECB81]/10 text-[#0ECB81] border-[#0ECB81]/30"
+                        ? "bg-red-500/10 text-red-400 border-red-500/20"
+                        : "bg-green-500/10 text-green-400 border-green-500/20"
                     }`}>
                       {safeString(t?.status, "open")}
                     </span>

@@ -121,7 +121,7 @@ export default function Admin() {
                   <div key={tx?.id || `tx-${idx}`} className="bg-[#0f111a] border border-white/5 rounded-2xl p-4 flex flex-col gap-3 relative overflow-hidden group">
                     {/* Visual Indicator for Status */}
                     <div className={cn("absolute left-0 top-0 bottom-0 w-1", 
-                      tx?.status === "pending" ? "bg-yellow-500" : 
+                      tx?.status === "pending" ? "bg-red-500" : 
                       tx?.status === "approved" ? "bg-emerald-500" : "bg-[#ff204e]"
                     )}></div>
                     
@@ -132,7 +132,7 @@ export default function Admin() {
                              tx?.type === "deposit" ? "bg-emerald-500/10 text-emerald-500" : "bg-[#ff204e]/10 text-[#ff204e]"
                           )}>{safeString(tx?.type, "transaction")}</span>
                           <span className={cn("text-[8px] font-bold uppercase tracking-widest",
-                            tx?.status === "pending" ? "text-yellow-500" : 
+                            tx?.status === "pending" ? "text-red-400" : 
                             tx?.status === "approved" ? "text-emerald-500" : "text-[#ff204e]"
                           )}>• {safeString(tx?.status, "pending")}</span>
                         </div>

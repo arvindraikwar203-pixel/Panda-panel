@@ -102,30 +102,31 @@ export default function DepositModule({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Header */}
-      <div className="flex items-center gap-3 bg-[#161A1E] border border-[#2B3139] p-4 rounded-xl">
+      <div className="flex items-center gap-3 bg-[#0D1425] border border-slate-800/50 p-4 rounded-[20px]">
         <button
           type="button"
           onClick={onBack}
-          className="p-2 bg-[#0B0E11] hover:bg-[#1E2329] border border-[#2B3139] rounded-lg text-[#EAECEF] transition"
+          className="p-2 bg-[#05070D] hover:bg-slate-900 border border-slate-800 rounded-xl text-slate-300 hover:text-white transition active:scale-95"
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
+        <div className="w-9 h-9 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border border-red-500/30 text-white font-black text-xs tracking-wider shrink-0 shadow-md">PP</div>
         <div>
-          <h2 className="text-sm font-bold text-[#EAECEF] uppercase tracking-wider">INR DEPOSIT GATEWAY</h2>
-          <p className="text-[11px] text-[#848E9C]">Institutional UPI Funding &amp; Activation Desk</p>
+          <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">INR DEPOSIT GATEWAY</h2>
+          <p className="text-[10px] text-slate-400 font-bold uppercase">UPI Funding &amp; Account Activation</p>
         </div>
       </div>
 
       {settings?.depositEnabled === false ? (
-        <div className="bg-[#161A1E] border border-[#F6465D]/30 p-8 rounded-xl flex flex-col items-center justify-center text-center space-y-3">
-          <div className="w-12 h-12 rounded-xl bg-[#F6465D]/10 border border-[#F6465D]/30 flex items-center justify-center">
-            <Lock className="w-5 h-5 text-[#F6465D]" />
+        <div className="bg-[#0D1425] border border-red-500/20 p-8 rounded-[24px] shadow-xl flex flex-col items-center justify-center text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center">
+            <Lock className="w-5 h-5 text-red-500" />
           </div>
           <div>
-            <h3 className="font-bold text-xs uppercase tracking-wider text-[#EAECEF]">Deposits Temporarily Suspended</h3>
-            <p className="text-xs text-[#848E9C] mt-1.5 max-w-sm leading-relaxed">
+            <h3 className="font-black text-xs uppercase tracking-wider text-slate-100">Deposits Temporarily Suspended</h3>
+            <p className="text-xs text-slate-400 mt-1.5 max-w-sm leading-relaxed">
               New deposits are temporarily paused during gateway maintenance. Contact Telegram Support for status updates.
             </p>
           </div>
@@ -133,63 +134,63 @@ export default function DepositModule({
       ) : (
         <>
           {error && (
-            <div className="p-3.5 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-xl text-[#F6465D] text-xs font-medium flex items-center gap-2">
+            <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}
 
           {success && (
-            <div className="p-4 bg-[#0ECB81]/10 border border-[#0ECB81]/30 rounded-xl text-[#EAECEF] text-xs flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-[#0ECB81] shrink-0 mt-0.5" />
+            <div className="p-4 bg-green-500/10 border border-green-500/20 rounded-2xl text-green-300 text-xs flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0 mt-0.5" />
               <div>
-                <span className="font-bold uppercase tracking-wider block text-[#0ECB81]">Submission Registered</span>
-                <p className="mt-1 leading-relaxed text-[#848E9C]">{success}</p>
+                <span className="font-black uppercase tracking-wider block text-green-400">Submission Registered</span>
+                <p className="mt-1 leading-relaxed text-slate-300 font-semibold">{success}</p>
               </div>
             </div>
           )}
 
-          <div className="bg-[#161A1E] border border-[#2B3139] rounded-xl p-5 space-y-5">
+          <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl space-y-5">
             <div>
-              <label className="block text-[11px] uppercase text-[#848E9C] font-bold tracking-wider mb-1.5">
+              <label className="block text-[10px] uppercase text-slate-400 font-black tracking-wider mb-1.5">
                 Deposit Amount (Fixed Activation)
               </label>
               <div className="relative">
-                <span className="absolute left-3.5 top-3 text-[#FCD535] font-bold text-base">₹</span>
+                <span className="absolute left-4 top-3 text-red-500 font-black text-base">₹</span>
                 <input
                   type="number"
                   readOnly
                   value={safeMinDeposit}
-                  className="w-full bg-[#0B0E11] border border-[#2B3139] rounded-lg pl-8 pr-4 py-2.5 text-lg font-bold text-[#EAECEF] outline-none font-mono tabular-nums cursor-not-allowed"
+                  className="w-full bg-[#05070D] border border-slate-800 rounded-2xl pl-9 pr-4 py-3 text-lg font-black text-slate-100 outline-none font-mono tabular-nums cursor-not-allowed"
                 />
               </div>
-              <p className="text-[11px] text-[#848E9C] mt-1.5">Fixed activation ledger deposit. Zero processing fees.</p>
+              <p className="text-[10px] text-slate-500 font-bold uppercase mt-1.5">Fixed activation ledger deposit · Zero processing fees</p>
             </div>
 
-            <div className="bg-[#0B0E11] border border-[#2B3139] rounded-xl p-4 space-y-3">
+            <div className="bg-[#05070D] border border-slate-800/60 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] uppercase font-bold text-[#FCD535] tracking-wider">Official UPI Receiver</span>
-                <span className="text-[10px] font-bold uppercase text-[#0ECB81]">Verified Channel</span>
+                <span className="text-[10px] uppercase font-black text-red-500 tracking-wider">Official UPI Receiver</span>
+                <span className="text-[9px] font-black uppercase text-green-400 bg-green-500/10 border border-green-500/20 px-2 py-0.5 rounded-full">Verified Channel</span>
               </div>
-              <p className="text-xs text-[#848E9C] leading-relaxed">
-                Transfer <span className="font-mono font-bold text-[#EAECEF] tabular-nums">₹{safeMinDeposit.toLocaleString("en-IN")}</span> to the verified UPI ID below via GPay, PhonePe, or Paytm.
+              <p className="text-xs text-slate-400 leading-relaxed font-semibold">
+                Transfer <span className="font-mono font-black text-slate-100 tabular-nums">₹{safeMinDeposit.toLocaleString("en-IN")}</span> to the verified UPI ID below via GPay, PhonePe, or Paytm.
               </p>
-              <div className="flex items-center justify-between bg-[#161A1E] border border-[#2B3139] rounded-lg px-3.5 py-2.5">
-                <span className="font-mono text-xs font-bold text-[#EAECEF] select-all truncate pr-2">{safeUpiId}</span>
+              <div className="flex items-center justify-between bg-[#0D1425] border border-slate-800 rounded-xl px-3.5 py-2.5 gap-2">
+                <span className="font-mono text-xs font-bold text-slate-200 select-all truncate">{safeUpiId}</span>
                 <button
                   type="button"
                   onClick={() => handleCopy(settings?.upiId || "", "upi")}
-                  className="text-[11px] bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold px-2.5 py-1 rounded flex items-center gap-1 uppercase shrink-0"
+                  className="text-[10px] bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 font-black px-3 py-1.5 rounded-lg flex items-center gap-1 uppercase tracking-wider shrink-0 transition"
                 >
-                  {copiedText === "upi" ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  {copiedText === "upi" ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
                   <span>{copiedText === "upi" ? "Copied" : "Copy"}</span>
                 </button>
               </div>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4 pt-4 border-t border-[#2B3139]">
+            <form onSubmit={handleSubmit} className="space-y-4 pt-4 border-t border-slate-800/60">
               <div>
-                <label className="block text-[11px] uppercase text-[#848E9C] font-bold tracking-wider mb-1.5">
+                <label className="block text-[10px] uppercase text-slate-400 font-black tracking-wider mb-1.5">
                   12-Digit UTR / Transaction Reference *
                 </label>
                 <input
@@ -198,40 +199,42 @@ export default function DepositModule({
                   value={utr}
                   onChange={(e) => setUtr(e.target.value.replace(/[^a-zA-Z0-9]/g, ""))}
                   placeholder="e.g. 123456789012"
-                  className="w-full bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg px-3.5 py-2.5 text-[#EAECEF] font-mono outline-none transition text-sm"
+                  className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-3 text-slate-200 placeholder:text-slate-600 font-mono outline-none transition text-xs"
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] uppercase text-[#848E9C] font-bold tracking-wider mb-1.5">
+                <label className="block text-[10px] uppercase text-slate-400 font-black tracking-wider mb-1.5">
                   Payment Receipt Attachment (Optional)
                 </label>
-                <label className="flex flex-col items-center justify-center w-full h-28 border border-dashed border-[#2B3139] hover:border-[#FCD535]/50 rounded-xl cursor-pointer bg-[#0B0E11] transition relative overflow-hidden">
+                <label className="flex flex-col items-center justify-center w-full h-28 border border-dashed border-slate-800 hover:border-red-500/40 rounded-2xl cursor-pointer bg-[#05070D] transition relative overflow-hidden">
                   {screenshot ? (
-                    <div className="absolute inset-0 flex items-center justify-center bg-[#0B0E11]">
+                    <div className="absolute inset-0 flex items-center justify-center bg-[#05070D]">
                       <img src={screenshot} alt="Screenshot proof" className="h-full w-auto object-contain p-2" />
                       <button
                         type="button"
                         onClick={(e) => { e.preventDefault(); setScreenshot(""); }}
-                        className="absolute right-2 top-2 bg-[#F6465D] text-white font-bold text-[10px] px-2.5 py-1 rounded uppercase"
+                        className="absolute right-2 top-2 bg-red-500 hover:bg-red-400 text-white font-black text-[10px] px-2.5 py-1 rounded-lg uppercase"
                       >
                         Clear
                       </button>
                     </div>
                   ) : (
                     <div className="flex flex-col items-center justify-center">
-                      <Upload className="w-5 h-5 text-[#848E9C] mb-1.5" />
-                      <p className="text-xs text-[#EAECEF] font-semibold">Upload Receipt Image</p>
-                      <p className="text-[10px] text-[#848E9C] mt-0.5">PNG, JPG supported</p>
+                      <Upload className="w-5 h-5 text-slate-500 mb-1.5" />
+                      <p className="text-xs text-slate-200 font-bold">Upload Receipt Image</p>
+                      <p className="text-[10px] text-slate-500 font-semibold mt-0.5">PNG, JPG supported</p>
                     </div>
                   )}
                   <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
                 </label>
               </div>
 
-              <div className="p-3 bg-[#0B0E11] rounded-lg border border-[#2B3139] flex items-center gap-3">
-                <ShieldCheck className="w-4 h-4 text-[#0ECB81] shrink-0" />
-                <p className="text-[11px] text-[#848E9C] leading-relaxed">
+              <div className="p-3 bg-[#05070D] rounded-2xl border border-slate-800/60 flex items-center gap-3">
+                <div className="w-8 h-8 rounded-xl bg-green-500/10 border border-green-500/20 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4 text-green-500" />
+                </div>
+                <p className="text-[10px] text-slate-400 font-bold leading-relaxed">
                   All deposits are matched strictly against bank UTR logs. Duplicate or invalid submissions are automatically flagged.
                 </p>
               </div>
@@ -239,7 +242,7 @@ export default function DepositModule({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold py-3 px-4 rounded-lg transition text-xs uppercase tracking-wider disabled:opacity-60"
+                className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 active:scale-95 text-white font-black py-3.5 px-4 rounded-2xl shadow-xl transition text-xs uppercase tracking-wider disabled:opacity-60"
               >
                 {loading ? "Verifying Submission..." : "Submit Deposit Proof"}
               </button>

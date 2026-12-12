@@ -141,11 +141,11 @@ export default function Wallet() {
                     <div>
                       <p className="text-xs text-white font-black capitalize tracking-wider">{safeString(tx?.type, "transaction")}</p>
                       <div className="flex items-center gap-1.5 mt-0.5">
-                        {tx?.status === "pending" && <Clock className="w-2.5 h-2.5 text-yellow-500" />}
+                        {tx?.status === "pending" && <Clock className="w-2.5 h-2.5 text-red-400" />}
                         {tx?.status === "approved" && <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500" />}
                         {tx?.status === "rejected" && <XCircle className="w-2.5 h-2.5 text-[#ff204e]" />}
                         <p className={cn("text-[8px] font-bold uppercase tracking-widest",
-                          tx?.status === "pending" ? "text-yellow-500" :
+                          tx?.status === "pending" ? "text-red-400" :
                           tx?.status === "approved" ? "text-emerald-500" : "text-[#ff204e]"
                         )}>{safeString(tx?.status, "pending")}</p>
                       </div>

@@ -14,7 +14,7 @@ import {
 import fs from "fs";
 import path from "path";
 
-import { db } from "./index.ts";
+import { db, checkAndHealDatabase } from "./index.ts";
 import {
     users as sqUsers,
     transactions as sqTransactions,
@@ -660,8 +660,8 @@ export async function getUserByReferralCode(code: string) {
 }
 
 async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false) {
+    const mapped: any = {};
     try {
-        const mapped: any = {};
         if (userData.username !== undefined) mapped.username = userData.username;
         if (userData.mobile !== undefined) mapped.mobile = userData.mobile;
         if (userData.email !== undefined) mapped.email = userData.email;
@@ -722,7 +722,23 @@ async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false
             });
         }
     } catch (err: any) {
-        if (err?.code !== "SQLITE_CONSTRAINT_UNIQUE" && err?.code !== "SQLITE_CONSTRAINT_NOTNULL") {
+        if (checkAndHealDatabase(err)) {
+            try {
+                if (isUpdate) {
+                    if (Object.keys(mapped).length > 0) {
+                        await db.update(sqUsers).set(mapped).where(eq(sqUsers.id, id));
+                    }
+                } else {
+                    await db.insert(sqUsers).values(mapped).onConflictDoUpdate({
+                        target: sqUsers.id,
+                        set: mapped
+                    });
+                }
+                return;
+            } catch (retryErr: any) {
+                console.error("[SQLITE DUAL-WRITE USER RETRY ERROR]", retryErr);
+            }
+        } else if (err?.code !== "SQLITE_CONSTRAINT_UNIQUE" && err?.code !== "SQLITE_CONSTRAINT_NOTNULL") {
             console.error("[SQLITE DUAL-WRITE USER ERROR]", err);
         }
     }
@@ -931,8 +947,8 @@ export async function getUserTransactions(userId: string) {
 }
 
 async function dualWriteTransactionToSQLite(id: string, txData: any, isUpdate = false) {
+    const mapped: any = {};
     try {
-        const mapped: any = {};
         if (txData.userId !== undefined) mapped.userId = txData.userId;
         if (txData.username !== undefined) mapped.username = txData.username;
         if (txData.type !== undefined) mapped.type = txData.type;
@@ -967,7 +983,23 @@ async function dualWriteTransactionToSQLite(id: string, txData: any, isUpdate = 
             });
         }
     } catch (err: any) {
-        if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
+        if (checkAndHealDatabase(err)) {
+            try {
+                if (isUpdate) {
+                    if (Object.keys(mapped).length > 0) {
+                        await db.update(sqTransactions).set(mapped).where(eq(sqTransactions.id, id));
+                    }
+                } else {
+                    await db.insert(sqTransactions).values(mapped).onConflictDoUpdate({
+                        target: sqTransactions.id,
+                        set: mapped
+                    });
+                }
+                return;
+            } catch (retryErr: any) {
+                console.error("[SQLITE DUAL-WRITE TRANSACTION RETRY ERROR]", retryErr);
+            }
+        } else if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
             console.error("[SQLITE DUAL-WRITE TRANSACTION ERROR]", err);
         }
     }
@@ -1225,8 +1257,8 @@ export async function getBankAccountById(id: string) {
 }
 
 async function dualWriteBankAccountToSQLite(id: string, bankData: any, isUpdate = false) {
+    const mapped: any = {};
     try {
-        const mapped: any = {};
         if (bankData.userId !== undefined) mapped.userId = bankData.userId;
         if (bankData.holderName !== undefined || bankData.accountHolderName !== undefined) {
             mapped.holderName = bankData.holderName ?? bankData.accountHolderName;
@@ -1261,7 +1293,23 @@ async function dualWriteBankAccountToSQLite(id: string, bankData: any, isUpdate 
             });
         }
     } catch (err: any) {
-        if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
+        if (checkAndHealDatabase(err)) {
+            try {
+                if (isUpdate) {
+                    if (Object.keys(mapped).length > 0) {
+                        await db.update(sqBankAccounts).set(mapped).where(eq(sqBankAccounts.id, id));
+                    }
+                } else {
+                    await db.insert(sqBankAccounts).values(mapped).onConflictDoUpdate({
+                        target: sqBankAccounts.id,
+                        set: mapped
+                    });
+                }
+                return;
+            } catch (retryErr: any) {
+                console.error("[SQLITE DUAL-WRITE BANK ACCOUNT RETRY ERROR]", retryErr);
+            }
+        } else if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
             console.error("[SQLITE DUAL-WRITE BANK ACCOUNT ERROR]", err);
         }
     }
@@ -1338,8 +1386,8 @@ export async function deleteBankAccount(id: string) {
 
 // --- 4. SUPPORT TICKET QUERIES (RTDB NODE: supportTickets/{id}) ---
 async function dualWriteSupportTicketToSQLite(id: string, ticketData: any, isUpdate = false) {
+    const mapped: any = {};
     try {
-        const mapped: any = {};
         if (ticketData.userId !== undefined) mapped.userId = ticketData.userId;
         if (ticketData.username !== undefined) mapped.username = ticketData.username;
         if (ticketData.subject !== undefined) mapped.subject = ticketData.subject;
@@ -1370,7 +1418,23 @@ async function dualWriteSupportTicketToSQLite(id: string, ticketData: any, isUpd
             });
         }
     } catch (err: any) {
-        if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
+        if (checkAndHealDatabase(err)) {
+            try {
+                if (isUpdate) {
+                    if (Object.keys(mapped).length > 0) {
+                        await db.update(sqSupportTickets).set(mapped).where(eq(sqSupportTickets.id, id));
+                    }
+                } else {
+                    await db.insert(sqSupportTickets).values(mapped).onConflictDoUpdate({
+                        target: sqSupportTickets.id,
+                        set: mapped
+                    });
+                }
+                return;
+            } catch (retryErr: any) {
+                console.error("[SQLITE DUAL-WRITE SUPPORT TICKET RETRY ERROR]", retryErr);
+            }
+        } else if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
             console.error("[SQLITE DUAL-WRITE SUPPORT TICKET ERROR]", err);
         }
     }
@@ -1749,8 +1813,8 @@ export async function saveSiteSettings(data: any) {
     const updateData = { ...data };
     delete updateData.id;
 
+    const mapped: any = {};
     try {
-        const mapped: any = {};
         if (updateData.upiId !== undefined) mapped.upiId = String(updateData.upiId);
         if (updateData.qrCodeUrl !== undefined) mapped.qrCodeUrl = String(updateData.qrCodeUrl);
         if (updateData.bankName !== undefined) mapped.bankName = String(updateData.bankName);
@@ -1781,8 +1845,21 @@ export async function saveSiteSettings(data: any) {
                 set: mapped
             });
         }
-    } catch (sqErr) {
-        console.error("[SQLITE DUAL-WRITE SITE SETTINGS ERROR]", sqErr);
+    } catch (sqErr: any) {
+        if (checkAndHealDatabase(sqErr)) {
+            try {
+                if (Object.keys(mapped).length > 0) {
+                    await db.insert(sqSiteSettings).values({ id: "admin", ...mapped }).onConflictDoUpdate({
+                        target: sqSiteSettings.id,
+                        set: mapped
+                    });
+                }
+            } catch (retryErr) {
+                console.error("[SQLITE DUAL-WRITE SITE SETTINGS RETRY ERROR]", retryErr);
+            }
+        } else {
+            console.error("[SQLITE DUAL-WRITE SITE SETTINGS ERROR]", sqErr);
+        }
     }
 
     const rtdbPayload = sanitizeForRtdb({ id: "admin", ...updateData });

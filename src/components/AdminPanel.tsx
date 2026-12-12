@@ -1882,7 +1882,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                             ? "bg-green-500/10 text-green-400 border-green-500/20"
                             : statusStr === "rejected"
                             ? "bg-red-500/10 text-red-400 border-red-500/20"
-                            : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                            : "bg-red-500/10 text-red-400 border-red-500/20 animate-pulse"
                         }`}
                       >
                         {statusStr.toUpperCase()}

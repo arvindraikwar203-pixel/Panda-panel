@@ -9,19 +9,6 @@ interface AuthScreensProps {
   showAdminGate?: boolean;
 }
 
-const PandaMark = () => (
-  <svg viewBox="0 0 36 36" fill="none" className="w-6 h-6 text-[#FCD535]" aria-hidden="true">
-    <circle cx="10" cy="10" r="4.5" stroke="currentColor" strokeWidth="2.2" />
-    <circle cx="26" cy="10" r="4.5" stroke="currentColor" strokeWidth="2.2" />
-    <rect x="6" y="10" width="24" height="20" rx="10" fill="#161A1E" stroke="currentColor" strokeWidth="2.2" />
-    <ellipse cx="13" cy="19" rx="2.6" ry="3.2" transform="rotate(-12 13 19)" fill="currentColor" />
-    <ellipse cx="23" cy="19" rx="2.6" ry="3.2" transform="rotate(12 23 19)" fill="currentColor" />
-    <circle cx="13" cy="18.5" r="0.9" fill="#0B0E11" />
-    <circle cx="23" cy="18.5" r="0.9" fill="#0B0E11" />
-    <path d="M16 24.5h4l-2 2.2-2-2.2z" fill="currentColor" />
-  </svg>
-);
-
 export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
   const [screen, setScreen] = useState<"login" | "register" | "forgot" | "otp">("login");
   const [loading, setLoading] = useState(false);
@@ -148,34 +135,29 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
 
   return (
     <div className="w-full max-w-md mx-auto py-4 flex flex-col justify-center select-none">
-      {/* Institutional Brand Header */}
+      {/* Brand Header matching Dashboard */}
       <div className="flex flex-col items-center text-center mb-6">
-        <div className="w-12 h-12 rounded-xl bg-[#161A1E] border border-[#FCD535]/30 flex items-center justify-center mb-3 shadow-[0_0_20px_rgba(252,213,53,0.1)]">
-          <PandaMark />
+        <div className="w-14 h-14 rounded-full bg-gradient-to-br from-red-600 to-rose-600 border-2 border-white/20 flex items-center justify-center mb-3 shadow-[0_0_25px_rgba(239,68,68,0.4)] text-white font-black text-xl tracking-widest">
+          PP
         </div>
-        <div className="flex items-center gap-2">
-          <h1 className="text-xl font-bold text-[#EAECEF] tracking-tight uppercase">
-            PANDA PANEL
-          </h1>
-          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#FCD535]/15 text-[#FCD535] border border-[#FCD535]/30">
-            PRO
-          </span>
-        </div>
-        <p className="text-xs text-[#848E9C] mt-1">
-          Institutional Treasury Settlement &amp; USDT Liquidity Desk
+        <h1 className="text-2xl font-black text-red-500 tracking-tight uppercase">
+          PANDA PANEL™
+        </h1>
+        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">
+          Earn Premium Level Commissions
         </p>
       </div>
 
       {/* Mode Switcher Bar */}
       {(screen === "login" || screen === "register") && (
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#161A1E] border border-[#2B3139] rounded-xl mb-4">
+        <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#05070D] border border-slate-800/60 rounded-2xl mb-4">
           <button
             type="button"
             onClick={() => { setError(null); setSuccess(null); setScreen("login"); }}
-            className={`py-2 rounded-lg text-xs font-semibold transition ${
+            className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition ${
               screen === "login"
-                ? "bg-[#FCD535] text-[#0B0E11] font-bold"
-                : "text-[#848E9C] hover:text-[#EAECEF]"
+                ? "bg-gradient-to-r from-red-500 to-rose-600 text-white shadow-lg shadow-red-500/10"
+                : "text-slate-400 hover:text-slate-200"
             }`}
           >
             Sign In
@@ -183,10 +165,10 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
           <button
             type="button"
             onClick={() => { setError(null); setSuccess(null); setScreen("register"); }}
-            className={`py-2 rounded-lg text-xs font-semibold transition ${
+            className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition ${
               screen === "register"
-                ? "bg-[#FCD535] text-[#0B0E11] font-bold"
-                : "text-[#848E9C] hover:text-[#EAECEF]"
+                ? "bg-gradient-to-r from-red-500 to-rose-600 text-white shadow-lg shadow-red-500/10"
+                : "text-slate-400 hover:text-slate-200"
             }`}
           >
             Create Account
@@ -201,69 +183,69 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="bg-[#161A1E] border border-[#2B3139] p-6 rounded-xl space-y-5"
+            className="bg-[#0D1425] border border-slate-800/50 p-6 rounded-[24px] shadow-xl space-y-5"
           >
-            <div className="flex items-center justify-between border-b border-[#2B3139] pb-4">
+            <div className="flex items-center justify-between border-b border-slate-800/60 pb-4">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#0B0E11] border border-[#2B3139] text-[#FCD535] shrink-0">
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-[#05070D] border border-slate-800 text-red-500 shrink-0">
                   <LogIn className="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-bold text-[#EAECEF]">Account Sign In</h2>
-                  <p className="text-[11px] text-[#848E9C]">Access your settlement terminal</p>
+                  <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">Account Sign In</h2>
+                  <p className="text-[10px] text-slate-400 font-bold uppercase">Access your Panda Panel wallet</p>
                 </div>
               </div>
-              <ShieldCheck className="w-4 h-4 text-[#0ECB81]" />
+              <ShieldCheck className="w-4 h-4 text-green-500" />
             </div>
 
-            {error && <div className="p-3 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-lg text-[#F6465D] text-xs font-medium">{error}</div>}
-            {success && <div className="p-3 bg-[#0ECB81]/10 border border-[#0ECB81]/30 rounded-lg text-[#0ECB81] text-xs font-medium">{success}</div>}
+            {error && <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold">{error}</div>}
+            {success && <div className="p-3 bg-green-500/10 border border-green-500/20 rounded-xl text-green-300 text-xs font-bold">{success}</div>}
 
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
-                <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1.5">
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
                   Username or Mobile
                 </label>
-                <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                  <Smartphone className="w-4 h-4 text-[#848E9C] ml-3.5 shrink-0" />
+                <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                  <Smartphone className="w-4 h-4 text-slate-500 ml-3.5 shrink-0" />
                   <input
                     type="text"
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Enter username or mobile"
-                    className="w-full bg-transparent py-2.5 px-3 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none"
+                    className="w-full bg-transparent py-2.5 px-3 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-semibold"
                   />
                 </div>
               </div>
 
               <div>
                 <div className="flex justify-between items-center mb-1.5">
-                  <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider">
+                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider">
                     Password
                   </label>
                   <button
                     type="button"
                     onClick={() => { setError(null); setScreen("forgot"); }}
-                    className="text-[11px] text-[#FCD535] hover:underline font-medium"
+                    className="text-[10px] text-red-500 hover:text-red-400 font-black uppercase tracking-wider"
                   >
                     Forgot password?
                   </button>
                 </div>
-                <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                  <Key className="w-4 h-4 text-[#848E9C] ml-3.5 shrink-0" />
+                <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                  <Key className="w-4 h-4 text-slate-500 ml-3.5 shrink-0" />
                   <input
                     type={showPass ? "text" : "password"}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter password"
-                    className="w-full bg-transparent py-2.5 pl-3 pr-10 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none"
+                    className="w-full bg-transparent py-2.5 pl-3 pr-10 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-semibold"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPass(!showPass)}
-                    className="absolute right-3 text-[#848E9C] hover:text-[#EAECEF] transition"
+                    className="absolute right-3 text-slate-500 hover:text-slate-200 transition"
                     aria-label="Toggle password visibility"
                   >
                     {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -274,7 +256,7 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 active:scale-[0.99] text-[#0B0E11] font-bold py-3 px-4 rounded-lg transition text-xs uppercase tracking-wider disabled:opacity-60"
+                className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 active:scale-95 text-white font-black py-3.5 px-4 rounded-2xl shadow-xl transition text-xs uppercase tracking-wider disabled:opacity-60"
               >
                 {loading ? "Authenticating..." : "Log In"}
               </button>
@@ -288,107 +270,107 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="bg-[#161A1E] border border-[#2B3139] p-6 rounded-xl space-y-4"
+            className="bg-[#0D1425] border border-slate-800/50 p-6 rounded-[24px] shadow-xl space-y-4"
           >
-            <div className="flex items-center gap-3 border-b border-[#2B3139] pb-4">
-              <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#0B0E11] border border-[#2B3139] text-[#FCD535] shrink-0">
+            <div className="flex items-center gap-3 border-b border-slate-800/60 pb-4">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-[#05070D] border border-slate-800 text-red-500 shrink-0">
                 <UserPlus className="w-4 h-4" />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-[#EAECEF]">Register Account</h2>
-                <p className="text-[11px] text-[#848E9C]">Open an institutional member ledger</p>
+                <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">Register Account</h2>
+                <p className="text-[10px] text-slate-400 font-bold uppercase">Create your Panda Panel account</p>
               </div>
             </div>
 
-            {error && <div className="p-3 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-lg text-[#F6465D] text-xs font-medium">{error}</div>}
-            {success && <div className="p-3 bg-[#0ECB81]/10 border border-[#0ECB81]/30 rounded-lg text-[#0ECB81] text-xs font-medium">{success}</div>}
+            {error && <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold">{error}</div>}
+            {success && <div className="p-3 bg-green-500/10 border border-green-500/20 rounded-xl text-green-300 text-xs font-bold">{success}</div>}
 
             <form onSubmit={handleRegister} className="space-y-3.5">
               <div>
-                <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1">Username</label>
-                <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                  <UserPlus className="w-4 h-4 text-[#848E9C] ml-3.5 shrink-0" />
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Username</label>
+                <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                  <UserPlus className="w-4 h-4 text-slate-500 ml-3.5 shrink-0" />
                   <input
                     type="text"
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Choose username"
-                    className="w-full bg-transparent py-2.5 px-3 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none"
+                    className="w-full bg-transparent py-2.5 px-3 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-semibold"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1">Mobile Number</label>
-                <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                  <Smartphone className="w-4 h-4 text-[#848E9C] ml-3.5 shrink-0" />
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Mobile Number</label>
+                <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                  <Smartphone className="w-4 h-4 text-slate-500 ml-3.5 shrink-0" />
                   <input
                     type="tel"
                     required
                     value={mobile}
                     onChange={(e) => setMobile(e.target.value)}
                     placeholder="10-digit mobile number"
-                    className="w-full bg-transparent py-2.5 px-3 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none tabular-nums"
+                    className="w-full bg-transparent py-2.5 px-3 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-mono tabular-nums font-semibold"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1">Email Address (Optional)</label>
-                <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                  <Mail className="w-4 h-4 text-[#848E9C] ml-3.5 shrink-0" />
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Email Address (Optional)</label>
+                <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                  <Mail className="w-4 h-4 text-slate-500 ml-3.5 shrink-0" />
                   <input
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="name@domain.com"
-                    className="w-full bg-transparent py-2.5 px-3 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none"
+                    className="w-full bg-transparent py-2.5 px-3 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-semibold"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1">Password</label>
-                  <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                    <Key className="w-4 h-4 text-[#848E9C] ml-3 shrink-0" />
+                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Password</label>
+                  <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                    <Key className="w-4 h-4 text-slate-500 ml-3 shrink-0" />
                     <input
                       type="password"
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Password"
-                      className="w-full bg-transparent py-2.5 px-2.5 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none"
+                      className="w-full bg-transparent py-2.5 px-2.5 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-semibold"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1">Confirm</label>
-                  <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                    <Key className="w-4 h-4 text-[#848E9C] ml-3 shrink-0" />
+                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Confirm</label>
+                  <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                    <Key className="w-4 h-4 text-slate-500 ml-3 shrink-0" />
                     <input
                       type="password"
                       required
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Confirm"
-                      className="w-full bg-transparent py-2.5 px-2.5 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none"
+                      className="w-full bg-transparent py-2.5 px-2.5 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-semibold"
                     />
                   </div>
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1">Referral Code (Optional)</label>
-                <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                  <span className="text-xs font-bold text-[#848E9C] ml-3.5">#</span>
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Referral Code (Optional)</label>
+                <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                  <span className="text-xs font-black text-slate-500 ml-3.5">#</span>
                   <input
                     type="text"
                     value={referralCode}
                     onChange={(e) => setReferralCode(e.target.value)}
                     placeholder="INVITE CODE"
-                    className="w-full bg-transparent py-2.5 px-3 text-sm text-[#FCD535] placeholder:text-[#848E9C]/50 focus:outline-none uppercase font-mono tracking-wider font-semibold"
+                    className="w-full bg-transparent py-2.5 px-3 text-xs text-red-400 placeholder:text-slate-600 focus:outline-none uppercase font-mono tracking-wider font-black"
                   />
                 </div>
               </div>
@@ -396,7 +378,7 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 active:scale-[0.99] text-[#0B0E11] font-bold py-3 px-4 rounded-lg transition text-xs uppercase tracking-wider disabled:opacity-60"
+                className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 active:scale-95 text-white font-black py-3.5 px-4 rounded-2xl shadow-xl transition text-xs uppercase tracking-wider disabled:opacity-60"
               >
                 {loading ? "Registering..." : "Create Account"}
               </button>
@@ -410,50 +392,50 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="bg-[#161A1E] border border-[#2B3139] p-6 rounded-xl space-y-4"
+            className="bg-[#0D1425] border border-slate-800/50 p-6 rounded-[24px] shadow-xl space-y-4"
           >
-            <div className="flex items-center justify-between border-b border-[#2B3139] pb-4">
+            <div className="flex items-center justify-between border-b border-slate-800/60 pb-4">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#0B0E11] border border-[#2B3139] text-[#FCD535] shrink-0">
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-[#05070D] border border-slate-800 text-red-500 shrink-0">
                   <Key className="w-4 h-4" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-bold text-[#EAECEF]">Reset Password</h2>
-                  <p className="text-[11px] text-[#848E9C]">Verify mobile or email identity</p>
+                  <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">Reset Password</h2>
+                  <p className="text-[10px] text-slate-400 font-bold uppercase">Verify mobile or email identity</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => { setError(null); setScreen("login"); }}
-                className="text-xs text-[#848E9C] hover:text-[#EAECEF] flex items-center gap-1"
+                className="text-[10px] font-black uppercase tracking-wider text-slate-400 hover:text-slate-200 flex items-center gap-1"
               >
                 <ArrowLeft className="w-3.5 h-3.5" /> Back
               </button>
             </div>
 
-            {error && <div className="p-3 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-lg text-[#F6465D] text-xs font-medium">{error}</div>}
+            {error && <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold">{error}</div>}
 
             <form onSubmit={handleForgotSubmit} className="space-y-4">
               <div>
-                <label className="block text-[11px] font-semibold text-[#848E9C] uppercase tracking-wider mb-1.5">
+                <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">
                   Registered Mobile / Email
                 </label>
-                <div className="relative flex items-center bg-[#0B0E11] border border-[#2B3139] focus-within:border-[#FCD535] rounded-lg transition">
-                  <Smartphone className="w-4 h-4 text-[#848E9C] ml-3.5 shrink-0" />
+                <div className="relative flex items-center bg-[#05070D] border border-slate-800 focus-within:border-red-500/40 rounded-xl transition">
+                  <Smartphone className="w-4 h-4 text-slate-500 ml-3.5 shrink-0" />
                   <input
                     type="text"
                     required
                     value={forgotIdentifier}
                     onChange={(e) => setForgotIdentifier(e.target.value)}
                     placeholder="Enter mobile or email"
-                    className="w-full bg-transparent py-2.5 px-3 text-sm text-[#EAECEF] placeholder:text-[#848E9C]/50 focus:outline-none"
+                    className="w-full bg-transparent py-2.5 px-3 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none font-semibold"
                   />
                 </div>
               </div>
 
               <button
                 type="submit"
-                className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold py-3 px-4 rounded-lg transition text-xs uppercase tracking-wider"
+                className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 active:scale-95 text-white font-black py-3.5 px-4 rounded-2xl shadow-xl transition text-xs uppercase tracking-wider"
               >
                 Send Verification Code
               </button>
@@ -467,20 +449,20 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="bg-[#161A1E] border border-[#2B3139] p-6 rounded-xl space-y-4"
+            className="bg-[#0D1425] border border-slate-800/50 p-6 rounded-[24px] shadow-xl space-y-4"
           >
-            <div className="flex items-center gap-3 border-b border-[#2B3139] pb-4">
-              <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-[#0B0E11] border border-[#2B3139] text-[#FCD535] shrink-0">
+            <div className="flex items-center gap-3 border-b border-slate-800/60 pb-4">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-[#05070D] border border-slate-800 text-red-500 shrink-0">
                 <Phone className="w-4 h-4" />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-[#EAECEF]">OTP Verification</h2>
-                <p className="text-[11px] text-[#848E9C]">Enter the 4-digit security code</p>
+                <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">OTP Verification</h2>
+                <p className="text-[10px] text-slate-400 font-bold uppercase">Enter the 4-digit security code</p>
               </div>
             </div>
 
-            {error && <div className="p-3 bg-[#F6465D]/10 border border-[#F6465D]/30 rounded-lg text-[#F6465D] text-xs font-medium">{error}</div>}
-            {success && <div className="p-3 bg-[#0ECB81]/10 border border-[#0ECB81]/30 rounded-lg text-[#0ECB81] text-xs font-medium">{success}</div>}
+            {error && <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs font-bold">{error}</div>}
+            {success && <div className="p-3 bg-green-500/10 border border-green-500/20 rounded-xl text-green-300 text-xs font-bold">{success}</div>}
 
             <form onSubmit={handleOtpVerify} className="space-y-4">
               <div className="flex justify-center">
@@ -491,30 +473,30 @@ export default function AuthScreens({ onLoginSuccess }: AuthScreensProps) {
                   value={otpCode}
                   onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
                   placeholder="0000"
-                  className="w-36 bg-[#0B0E11] border border-[#2B3139] focus:border-[#FCD535] rounded-lg text-center px-4 py-3 text-lg tracking-[10px] font-mono font-bold text-[#FCD535] outline-none transition tabular-nums"
+                  className="w-36 bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl text-center px-4 py-3 text-lg tracking-[10px] font-mono font-black text-red-400 outline-none transition tabular-nums"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full bg-[#FCD535] hover:bg-[#FCD535]/90 text-[#0B0E11] font-bold py-3 px-4 rounded-lg transition text-xs uppercase tracking-wider"
+                className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 active:scale-95 text-white font-black py-3.5 px-4 rounded-2xl shadow-xl transition text-xs uppercase tracking-wider"
               >
                 Verify Code
               </button>
             </form>
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#2B3139]">
+            <div className="flex items-center justify-between pt-2 border-t border-slate-800/60">
               <button
                 type="button"
                 onClick={() => setError("Code resent. Enter any 4 digits to verify.")}
-                className="text-xs text-[#FCD535] hover:underline font-semibold"
+                className="text-[10px] text-red-500 hover:text-red-400 font-black uppercase tracking-wider"
               >
                 Resend Code
               </button>
               <button
                 type="button"
                 onClick={() => setScreen("login")}
-                className="text-xs text-[#848E9C] hover:text-[#EAECEF] font-semibold"
+                className="text-[10px] text-slate-400 hover:text-slate-200 font-black uppercase tracking-wider"
               >
                 Cancel
               </button>

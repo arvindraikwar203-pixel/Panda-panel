@@ -689,20 +689,20 @@ export default function App() {
                 )}
 
                 {currentTab === "profile" && (
-                  <div className="space-y-6">
+                  <div className="space-y-5">
                     {/* User Info Details Summary */}
-                    <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 text-center relative overflow-hidden">
-                      <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-red-500 to-rose-300 flex items-center justify-center font-bold text-white text-2xl mx-auto shadow-md">
+                    <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 text-center relative overflow-hidden shadow-xl">
+                      <div className="w-16 h-16 rounded-full bg-gradient-to-br from-red-600 to-rose-600 border-2 border-white/20 flex items-center justify-center font-black text-white text-2xl mx-auto shadow-[0_0_25px_rgba(239,68,68,0.35)] tracking-widest">
                         {safeInitials(user?.username, "PP")}
                       </div>
-                      <h3 className="font-extrabold text-slate-100 text-lg mt-3">{safeString(user?.username, "User")}</h3>
+                      <h3 className="font-black text-slate-100 text-lg mt-3">{safeString(user?.username, "User")}</h3>
                       <p className="text-xs text-slate-400 mt-0.5 font-mono">{safeString(user?.email) || "No email linked"}</p>
 
                       <div className="mt-4 flex justify-center gap-2">
-                        <span className="text-[10px] px-2.5 py-1 bg-slate-950 rounded-xl border border-slate-850 font-bold text-slate-300">
+                        <span className="text-[10px] px-3 py-1 bg-[#05070D] rounded-xl border border-slate-800 font-black text-slate-300 font-mono">
                           ID: {safeIdPreview(user?.id, 8)}
                         </span>
-                        <span className={`text-[10px] px-2.5 py-1 rounded-xl border font-bold ${
+                        <span className={`text-[10px] px-3 py-1 rounded-xl border font-black uppercase tracking-wider ${
                           user?.kycStatus === "Approved" 
                             ? "bg-green-500/10 text-green-400 border-green-500/20" 
                             : user?.kycStatus === "Pending"
@@ -716,8 +716,8 @@ export default function App() {
 
                     {/* KYC Document Submission Module */}
                     {user.kycStatus !== "Approved" && (
-                      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-3">
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-red-500 flex items-center gap-1.5">
+                      <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-3 shadow-xl">
+                        <h4 className="text-xs font-black uppercase tracking-wider text-red-500 flex items-center gap-1.5">
                           <UserCheck className="w-4 h-4 text-red-500" /> Complete KYC Credentials
                         </h4>
                         <p className="text-xs text-slate-400 leading-normal">
@@ -728,54 +728,54 @@ export default function App() {
                           <button
                             onClick={handleKycSubmit}
                             disabled={kycLoading}
-                            className="w-full bg-red-500 hover:bg-red-400 text-white text-xs font-bold py-2 px-4 rounded-xl transition flex justify-center items-center gap-1"
+                            className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white text-xs font-black uppercase tracking-wider py-3 px-4 rounded-2xl shadow-xl transition flex justify-center items-center gap-1 active:scale-95"
                           >
                             <span>{kycLoading ? "Submitting..." : "Apply Instantly for KYC Verification"}</span>
                           </button>
                         ) : (
-                          <div className="p-3 bg-slate-950 rounded-2xl border border-slate-850 text-center">
-                            <span className="text-xs text-red-400 font-bold block animate-pulse">Verification Underway</span>
-                            <p className="text-[10px] text-slate-500 mt-0.5">Please allow up to 24 hours for manual review clearance.</p>
+                          <div className="p-3 bg-[#05070D] rounded-2xl border border-slate-800 text-center">
+                            <span className="text-xs text-red-400 font-black block animate-pulse uppercase tracking-wider">Verification Underway</span>
+                            <p className="text-[10px] text-slate-500 mt-0.5 font-semibold">Please allow up to 24 hours for manual review clearance.</p>
                           </div>
                         )}
                       </div>
                     )}
 
                     {/* Change Password Form */}
-                    <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-red-500 flex items-center gap-1.5">
+                    <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-4 shadow-xl">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-red-500 flex items-center gap-1.5">
                         <Key className="w-4 h-4 text-red-500" /> Security Settings
                       </h4>
 
-                      {passError && <div className="p-2 bg-red-950/40 border border-red-900/50 text-red-400 text-xs rounded-xl">{passError}</div>}
-                      {passSuccess && <div className="p-2 bg-green-950/40 border border-green-900/50 text-green-400 text-xs rounded-xl">{passSuccess}</div>}
+                      {passError && <div className="p-3 bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold rounded-xl">{passError}</div>}
+                      {passSuccess && <div className="p-3 bg-green-500/10 border border-green-500/20 text-green-300 text-xs font-bold rounded-xl">{passSuccess}</div>}
 
                       <form onSubmit={handlePasswordChange} className="space-y-3 text-xs">
                         <div>
-                          <label className="block text-slate-400 font-semibold mb-1">Current Password</label>
+                          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Current Password</label>
                           <input
                             type="password"
                             required
                             value={oldPassword}
                             onChange={(e) => setOldPassword(e.target.value)}
                             placeholder="Current account password"
-                            className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 outline-none transition"
+                            className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 placeholder:text-slate-600 outline-none transition font-semibold"
                           />
                         </div>
                         <div>
-                          <label className="block text-slate-400 font-semibold mb-1">New Password</label>
+                          <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">New Password</label>
                           <input
                             type="password"
                             required
                             value={newPassword}
                             onChange={(e) => setNewPassword(e.target.value)}
                             placeholder="Create new secure password"
-                            className="w-full bg-slate-950 border border-slate-850 focus:border-red-500 rounded-xl px-4 py-2.5 text-slate-200 outline-none transition"
+                            className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 placeholder:text-slate-600 outline-none transition font-semibold"
                           />
                         </div>
                         <button
                           type="submit"
-                          className="w-full bg-slate-950 hover:bg-slate-900 border border-slate-800 text-slate-200 text-xs font-bold py-2.5 px-4 rounded-xl transition"
+                          className="w-full bg-[#05070D] hover:bg-slate-900 border border-slate-800 text-slate-200 text-xs font-black uppercase tracking-wider py-3 px-4 rounded-2xl transition active:scale-95"
                         >
                           Update Password Credentials
                         </button>
@@ -785,7 +785,7 @@ export default function App() {
                     {/* Sign out block */}
                     <button
                       onClick={handleLogout}
-                      className="w-full bg-red-600/10 hover:bg-red-600/25 border border-red-500/20 text-red-400 text-xs font-extrabold py-3.5 rounded-2xl flex items-center justify-center gap-2 transition"
+                      className="w-full bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 text-xs font-black uppercase tracking-wider py-3.5 rounded-2xl flex items-center justify-center gap-2 transition active:scale-95"
                     >
                       <LogOut className="w-4 h-4 text-red-500" />
                       <span>Log Out PANDA PANEL Session</span>
@@ -805,7 +805,7 @@ export default function App() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm flex justify-center items-end"
+              className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex justify-center items-end"
               onClick={() => setShowNotifications(false)}
             >
               <motion.div
@@ -813,16 +813,16 @@ export default function App() {
                 animate={{ y: 0 }}
                 exit={{ y: "100%" }}
                 transition={{ type: "spring", damping: 25, stiffness: 220 }}
-                className="w-full max-w-md bg-slate-900 rounded-t-[32px] border-t border-slate-800 p-6 max-h-[80vh] overflow-y-auto space-y-4"
+                className="w-full max-w-md bg-[#0D1425] rounded-t-[32px] border-t border-slate-800 p-6 max-h-[80vh] overflow-y-auto space-y-4 shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+                <div className="flex justify-between items-center pb-3 border-b border-slate-800/60">
                   <h3 className="text-sm font-black uppercase text-red-500 tracking-wider flex items-center gap-1.5">
                     <Bell className="w-4 h-4 text-red-500" /> Notifications Feed
                   </h3>
                   <button 
                     onClick={() => setShowNotifications(false)}
-                    className="p-1 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white"
+                    className="p-1.5 bg-[#05070D] hover:bg-slate-900 border border-slate-800 rounded-xl text-slate-400 hover:text-white transition"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -830,17 +830,17 @@ export default function App() {
 
                 <div className="space-y-3 text-xs">
                   {!Array.isArray(notifications) || notifications.length === 0 ? (
-                    <p className="text-center text-slate-500 py-6">Your inbox is empty.</p>
+                    <p className="text-center text-slate-500 font-bold py-6">Your inbox is empty.</p>
                   ) : (
                     notifications.filter(Boolean).map((notif, idx) => (
                       <div 
                         key={notif?.id || `notif-${idx}`}
                         className={`p-3.5 rounded-2xl border ${
-                          notif?.read ? "bg-slate-950/40 border-slate-855" : "bg-slate-950 border-red-500/30 text-slate-100"
+                          notif?.read ? "bg-[#05070D]/60 border-slate-800/60" : "bg-[#05070D] border-red-500/30 text-slate-100"
                         }`}
                       >
                         <div className="flex justify-between items-start gap-2">
-                          <span className="font-extrabold text-slate-200">{safeString(notif?.title, "Notification")}</span>
+                          <span className="font-black text-slate-100">{safeString(notif?.title, "Notification")}</span>
                           <span className="text-[9px] text-slate-500 font-mono shrink-0">{formatSafeDate(notif?.createdAt)}</span>
                         </div>
                         <p className="text-slate-400 mt-1 leading-relaxed text-[11px]">{safeString(notif?.message)}</p>

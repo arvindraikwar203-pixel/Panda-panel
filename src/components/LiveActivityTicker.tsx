@@ -60,93 +60,95 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
   if (!activities.length && !locked) return null;
 
   return (
-    <section className="bg-[#161A1E] border border-[#2B3139] rounded-xl overflow-hidden">
-      <div className="px-4 py-3 border-b border-[#2B3139] flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-[#FCD535]" />
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[#EAECEF]">
-            LIVE SETTLEMENT FEED
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Activity className="w-3.5 h-3.5 text-red-500 shrink-0" />
+          <h3 className="text-[11px] font-black text-slate-100 uppercase tracking-widest truncate">
+            LIVE ACTIVITY
           </h3>
         </div>
-        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#0ECB81]/10 border border-[#0ECB81]/30 text-[#0ECB81] text-[10px] font-bold uppercase tracking-wider">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81] animate-pulse" />
-          LIVE
-        </span>
+        <div className="bg-red-600 px-2 py-0.5 rounded-full flex items-center gap-1 shrink-0">
+          <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+          <span className="text-[8px] font-black text-white uppercase">LIVE</span>
+        </div>
       </div>
 
-      {locked ? (
-        <div className="p-8 flex flex-col items-center justify-center text-center space-y-2.5 bg-[#0B0E11]/40">
-          <div className="w-11 h-11 rounded-xl bg-[#161A1E] border border-[#2B3139] flex items-center justify-center text-[#FCD535]">
-            <Lock className="w-5 h-5" />
+      <section className="bg-slate-900/40 border border-slate-800/60 rounded-3xl overflow-hidden">
+        {locked ? (
+          <div className="p-5 flex flex-col items-center justify-center text-center space-y-2.5 min-h-[180px]">
+            <div className="w-10 h-10 rounded-xl bg-[#05070D] border border-slate-800 flex items-center justify-center text-red-500">
+              <Lock className="w-4 h-4" />
+            </div>
+            <h4 className="text-[10px] font-black text-slate-100 uppercase tracking-wider">
+              LIVE FEED LOCKED
+            </h4>
+            <p className="text-[10px] text-slate-400 font-bold leading-snug">
+              Complete a ₹2,000 activation deposit to unlock real-time live records.
+            </p>
           </div>
-          <h4 className="text-xs font-bold text-[#EAECEF] uppercase tracking-wider">
-            LIVE ORDERBOOK FEED LOCKED
-          </h4>
-          <p className="text-[11px] text-[#848E9C] font-medium">
-            Complete a ₹2,000 activation deposit to unlock real-time settlement telemetry.
-          </p>
-        </div>
-      ) : (
-        <div className="divide-y divide-[#2B3139] max-h-[260px] overflow-y-auto custom-scrollbar">
-          <AnimatePresence mode="popLayout">
-            {activities.length === 0 ? (
-              <p className="text-xs text-[#848E9C] text-center py-6">No recent live activity.</p>
-            ) : (
-              activities.map((activity, idx) => {
-                const isDeposit = activity?.type === "deposit";
-                const safeType = isDeposit ? "Deposit" : "Withdrawal";
-                const safeAmount = safeNumber(activity?.amount, 0);
-                return (
-                  <motion.div
-                    key={activity?.id || `live-${idx}`}
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="flex items-center justify-between px-4 py-3 hover:bg-[#1E2329] transition"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center border shrink-0 ${
-                          isDeposit
-                            ? "bg-[#0ECB81]/10 border-[#0ECB81]/25 text-[#0ECB81]"
-                            : "bg-[#F6465D]/10 border-[#F6465D]/25 text-[#F6465D]"
-                        }`}
-                      >
-                        {isDeposit ? (
-                          <ArrowDownLeft className="w-4 h-4" />
-                        ) : (
-                          <ArrowUpRight className="w-4 h-4" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[#EAECEF] truncate">
-                          {safeString(activity?.username, "Member")}
+        ) : (
+          <div className="divide-y divide-slate-800/50 max-h-[240px] min-h-[180px] overflow-y-auto custom-scrollbar">
+            <AnimatePresence mode="popLayout">
+              {activities.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-8 font-bold">No recent live activity.</p>
+              ) : (
+                activities.map((activity, idx) => {
+                  const isDeposit = activity?.type === "deposit";
+                  const safeType = isDeposit ? "Deposit" : "Withdrawal";
+                  const safeAmount = safeNumber(activity?.amount, 0);
+                  return (
+                    <motion.div
+                      key={activity?.id || `live-${idx}`}
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.2 }}
+                      className="flex items-center justify-between px-3.5 py-2.5 hover:bg-slate-950/60 transition"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-7 h-7 rounded-xl flex items-center justify-center border shrink-0 ${
+                            isDeposit
+                              ? "bg-green-500/10 border-green-500/20 text-green-400"
+                              : "bg-red-500/10 border-red-500/20 text-red-400"
+                          }`}
+                        >
+                          {isDeposit ? (
+                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                          ) : (
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          )}
                         </div>
-                        <div className="text-[11px] text-[#848E9C]">
-                          {safeType} <span className="text-[#0ECB81]">Verified</span>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-black text-slate-200 truncate">
+                            {safeString(activity?.username, "Member")}
+                          </div>
+                          <div className="text-[9px] text-slate-500 font-bold uppercase tracking-tighter">
+                            {safeType} · <span className="text-green-400">Verified</span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <div className="text-right shrink-0 ml-3">
-                      <div
-                        className={`font-mono font-bold text-xs tabular-nums ${
-                          isDeposit ? "text-[#0ECB81]" : "text-[#F6465D]"
-                        }`}
-                      >
-                        {isDeposit ? "+" : "-"}₹{safeAmount.toLocaleString("en-IN")}
+                      <div className="text-right shrink-0 ml-2">
+                        <div
+                          className={`font-mono font-black text-[11px] tabular-nums ${
+                            isDeposit ? "text-green-400" : "text-red-500"
+                          }`}
+                        >
+                          {isDeposit ? "+" : "-"}₹{safeAmount.toLocaleString("en-IN")}
+                        </div>
+                        <div className="text-[9px] text-slate-500 font-mono">
+                          {safeString(activity?.timeAgo, "Just now")}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-[#848E9C] font-mono">
-                        {safeString(activity?.timeAgo, "Just now")}
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              })
-            )}
-          </AnimatePresence>
-        </div>
-      )}
-    </section>
+                    </motion.div>
+                  );
+                })
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+      </section>
+    </div>
   );
 }
