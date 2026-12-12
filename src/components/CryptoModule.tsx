@@ -211,4 +211,3 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
     </div>
   );
 }
-
