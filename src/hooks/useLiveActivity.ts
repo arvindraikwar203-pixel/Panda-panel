@@ -41,8 +41,6 @@ export function useLiveActivity() {
 
   useEffect(() => {
     fetchLiveActivity();
-    const interval = setInterval(fetchLiveActivity, 5000);
-    return () => clearInterval(interval);
   }, []);
 
   return { activities, isLocked, refresh: fetchLiveActivity };

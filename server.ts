@@ -613,7 +613,7 @@ async function startServer() {
   }, 5000);
 
   // Helper middleware to verify User session from simple authorization headers
-  const getSessionUser = async (req: express.Request): Promise<User | null> => {
+  const getSessionUser = async (req: express.Request, forceRefresh = false): Promise<User | null> => {
     const authHeader = req.headers.authorization;
     let token: string | null = null;
 
@@ -638,7 +638,7 @@ async function startServer() {
       return null;
     }
     
-    const u = await queries.getUserById(token);
+    const u = await queries.getUserById(token, forceRefresh);
     if (!u) return null;
 
     // Throttle Last Active updates to once every 60 seconds (or if offline) via RTDB + SQLite
@@ -938,7 +938,8 @@ async function startServer() {
 
   // Auth: Get Profile
   app.get("/api/auth/profile", catchAsync(async (req, res) => {
-    const user = await getSessionUser(req);
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
+    const user = await getSessionUser(req, forceRefresh);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
     res.json(user);
   }));
@@ -994,10 +995,11 @@ async function startServer() {
 
   // Dashboard / Info Stats
   app.get("/api/dashboard-stats", catchAsync(async (req, res) => {
-    const user = await getSessionUser(req);
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
+    const user = await getSessionUser(req, forceRefresh);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
 
-    const txs = await queries.getTransactions(user.id);
+    const txs = await queries.getTransactions(user.id, forceRefresh);
     
     res.json({
       walletBalance: user.walletBalance,
@@ -1023,7 +1025,7 @@ async function startServer() {
       if (user.role === "admin") {
         isLocked = false;
       } else {
-        // Fetch only approved deposits for this user
+        // Fetch only this user's transactions
         const userTxs = await queries.getTransactions(user.id);
         const hasMinDeposit = userTxs.some(t => t.type === "deposit" && t.status === "approved" && Number(t.amount) >= 2000);
           
@@ -1033,22 +1035,19 @@ async function startServer() {
       }
     }
 
-    // Fetch last 50 approved transactions globally for the ticker
-    const allTxs = await queries.getTransactions();
-    const realApproved = allTxs
-      .filter(t => t.status === "approved" && (t.type === "deposit" || t.type === "withdrawal"))
-      .slice(0, 15)
-      .map(t => {
-        const username = t.username || "User";
-        return {
-          id: t.id,
-          username: username.substring(0, 4) + "***" + (username.length > 5 ? username.substring(username.length - 2) : ""),
-          type: t.type,
-          amount: parseFloat(t.amount || "0"),
-          status: "approved",
-          timeAgo: "Just now"
-        };
-      });
+    // Fetch only latest 25 transactions (cached 60s) instead of entire collection
+    const recentApproved = await queries.getRecentApprovedTransactions(15);
+    const realApproved = recentApproved.map(t => {
+      const username = t.username || "User";
+      return {
+        id: t.id,
+        username: username.substring(0, 4) + "***" + (username.length > 5 ? username.substring(username.length - 2) : ""),
+        type: t.type,
+        amount: parseFloat(t.amount || "0"),
+        status: "approved",
+        timeAgo: "Just now"
+      };
+    });
 
     res.json({
       isLocked,
@@ -1058,7 +1057,8 @@ async function startServer() {
 
   // Get Settings (Deposit credentials / Social channels)
   app.get("/api/settings", catchAsync(async (req, res) => {
-    const settings = await queries.getSiteSettings();
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
+    const settings = await queries.getSiteSettings(forceRefresh);
     if (!settings) {
       return res.status(503).json({ error: "Service configuration is not initialized yet." });
     }
@@ -1067,10 +1067,11 @@ async function startServer() {
 
   // Bank Accounts API: Get
   app.get("/api/banks", catchAsync(async (req, res) => {
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
     const user = await getSessionUser(req);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
 
-    const banks = await queries.getBankAccounts(user.id);
+    const banks = await queries.getBankAccounts(user.id, forceRefresh);
     res.json(banks);
   }));
 
@@ -1148,12 +1149,12 @@ async function startServer() {
     }
 
     const cleanUtr = utr.trim();
-    const allTxs = await queries.getTransactions();
+    const [existingTx, userTxs] = await Promise.all([
+      queries.getTransactionByUtr(cleanUtr),
+      queries.getTransactions(user.id)
+    ]);
 
-    // 1. Prevent duplicate UTR submission (case-insensitive & trimmed)
-    const existingTx = allTxs.find(t => 
-      t.utr && t.utr.trim().toLowerCase() === cleanUtr.toLowerCase()
-    );
+    // 1. Prevent duplicate UTR submission (indexed lookup)
     if (existingTx) {
       return res.status(400).json({ 
         error: "This UTR/Txn number has already been submitted. Status: " + existingTx.status.toUpperCase() 
@@ -1161,7 +1162,7 @@ async function startServer() {
     }
 
     // 2. Prevent rapid duplicate submission within 10 seconds from same user
-    const recentDuplicate = allTxs.find(t => 
+    const recentDuplicate = userTxs.find(t => 
       t.userId === user.id && 
       t.type === "deposit" && 
       Number(t.amount) === Number(amount) && 
@@ -1448,11 +1449,12 @@ async function startServer() {
   });
 
   app.get("/api/admin/dashboard-stats", verifyAdmin, catchAsync(async (req, res) => {
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
     const [usersList, transactionsList, ticketsList, presenceMap] = await Promise.all([
-      queries.getUsers(),
-      queries.getTransactions(),
-      queries.getSupportTickets("all"),
-      queries.getAllPresenceMap()
+      queries.getUsers(forceRefresh),
+      queries.getTransactions(undefined, forceRefresh),
+      queries.getSupportTickets("all", forceRefresh),
+      queries.getAllPresenceMap(forceRefresh)
     ]);
 
       const totalUsers = usersList.filter(u => u && u.role !== "admin").length;
@@ -1505,11 +1507,12 @@ async function startServer() {
   }));
 
   app.get("/api/admin/users", verifyAdmin, catchAsync(async (req, res) => {
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
     const [usersList, bankAccountsList, transactionsList, presenceMap] = await Promise.all([
-      queries.getUsers(),
-      queries.getBankAccounts("all"),
-      queries.getTransactions(),
-      queries.getAllPresenceMap()
+      queries.getUsers(forceRefresh),
+      queries.getBankAccounts("all", forceRefresh),
+      queries.getTransactions(undefined, forceRefresh),
+      queries.getAllPresenceMap(forceRefresh)
     ]);
 
       const enrichedUsers = usersList
@@ -1738,7 +1741,8 @@ async function startServer() {
 
   // Admin: Get Support Tickets
   app.get("/api/admin/tickets", verifyAdmin, catchAsync(async (req, res) => {
-    const tickets = await queries.getSupportTickets();
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
+    const tickets = await queries.getSupportTickets("all", forceRefresh);
     res.json(tickets.map(mapTicket));
   }));
 

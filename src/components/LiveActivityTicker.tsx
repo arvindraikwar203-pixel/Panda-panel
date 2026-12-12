@@ -48,8 +48,6 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
   useEffect(() => {
     if (propsActivities === undefined) {
       fetchLiveActivity();
-      const interval = setInterval(fetchLiveActivity, 5000);
-      return () => clearInterval(interval);
     }
   }, [propsActivities]);
 

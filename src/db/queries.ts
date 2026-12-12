@@ -25,7 +25,7 @@ import {
     loginHistory as sqLoginHistory,
     userActivityLogs as sqUserActivityLogs
 } from "./schema.ts";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, or, sql } from "drizzle-orm";
 
 let rtdb: Database | null = null;
 
@@ -91,14 +91,28 @@ const BANKS_CACHE_TTL_MS = 30_000;
 const TRANSACTIONS_CACHE_TTL_MS = 15_000;
 const TICKETS_CACHE_TTL_MS = 15_000;
 const SETTINGS_CACHE_TTL_MS = 60_000;
+const PRESENCE_CACHE_TTL_MS = 30_000;
+const RECENT_PUBLIC_TXS_CACHE_TTL_MS = 60_000;
 const RTDB_TIMEOUT_MS = 5000;
 
 let usersListCache: { data: any[]; expiresAt: number } | null = null;
 const userByIdCache = new Map<string, { data: any; expiresAt: number }>();
 const bankAccountsCache = new Map<string, { data: any[]; expiresAt: number }>();
 let transactionsListCache: { data: any[]; expiresAt: number } | null = null;
+const userTransactionsCache = new Map<string, { data: any[]; expiresAt: number }>();
+let recentApprovedTxsCache: { data: any[]; expiresAt: number } | null = null;
 let ticketsListCache: { data: any[]; expiresAt: number } | null = null;
+const userTicketsCache = new Map<string, { data: any[]; expiresAt: number }>();
 let siteSettingsCache: { data: any; expiresAt: number } | null = null;
+let presenceMapCache: { data: Record<string, { isOnline?: boolean; lastActive?: string }>; expiresAt: number } | null = null;
+
+// In-flight Promise deduplication to prevent cache-stampede duplicate RTDB downloads
+let usersInFlightPromise: Promise<any[]> | null = null;
+let banksAllInFlightPromise: Promise<any[]> | null = null;
+let txsInFlightPromise: Promise<any[]> | null = null;
+let ticketsInFlightPromise: Promise<any[]> | null = null;
+let settingsInFlightPromise: Promise<any> | null = null;
+let presenceInFlightPromise: Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> | null = null;
 
 function patchUserInCaches(userId: string, updatedUser: any) {
     if (!userId || !updatedUser) return;
@@ -139,12 +153,23 @@ function invalidateBankCaches(userId?: string) {
     }
 }
 
-function invalidateTransactionCache() {
+function invalidateTransactionCache(userId?: string) {
     transactionsListCache = null;
+    recentApprovedTxsCache = null;
+    if (userId) {
+        userTransactionsCache.delete(userId);
+    } else {
+        userTransactionsCache.clear();
+    }
 }
 
-function invalidateTicketCache() {
+function invalidateTicketCache(userId?: string) {
     ticketsListCache = null;
+    if (userId) {
+        userTicketsCache.delete(userId);
+    } else {
+        userTicketsCache.clear();
+    }
 }
 
 async function withRtdbTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
@@ -557,36 +582,52 @@ export async function getUsers(forceRefresh = false) {
     if (!forceRefresh && usersListCache && Date.now() < usersListCache.expiresAt) {
         return usersListCache.data;
     }
-
-    if (rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, "users")), "getUsers");
-            if (snapshot.exists()) {
-                const list = rtdbValToArray(snapshot.val()).map(u => normalizeUser(u)).filter(Boolean);
-                usersListCache = { data: list, expiresAt: Date.now() + USERS_CACHE_TTL_MS };
-                for (const u of list) {
-                    if (u?.id) {
-                        userByIdCache.set(u.id, { data: u, expiresAt: Date.now() + USER_BY_ID_CACHE_TTL_MS });
-                    }
-                }
-                mirrorUsersToSQLiteAsync(list);
-                return list;
-            }
-        } catch (err: any) {
-            console.warn("[RTDB FALLBACK] getUsers fallback to SQLite:", err?.message || err);
-        }
+    if (!forceRefresh && usersInFlightPromise) {
+        return usersInFlightPromise;
     }
 
-    const list = await readAllSQLiteUsers();
-    usersListCache = { data: list, expiresAt: Date.now() + 15_000 };
-    return list;
+    const runner = (async () => {
+        if (rtdb) {
+            try {
+                const snapshot = await withRtdbTimeout(get(ref(rtdb, "users")), "getUsers");
+                if (snapshot.exists()) {
+                    const list = rtdbValToArray(snapshot.val()).map(u => normalizeUser(u)).filter(Boolean);
+                    usersListCache = { data: list, expiresAt: Date.now() + USERS_CACHE_TTL_MS };
+                    for (const u of list) {
+                        if (u?.id) {
+                            userByIdCache.set(u.id, { data: u, expiresAt: Date.now() + USER_BY_ID_CACHE_TTL_MS });
+                        }
+                    }
+                    mirrorUsersToSQLiteAsync(list);
+                    return list;
+                }
+            } catch (err: any) {
+                console.warn("[RTDB FALLBACK] getUsers fallback to SQLite:", err?.message || err);
+            }
+        }
+
+        const list = await readAllSQLiteUsers();
+        usersListCache = { data: list, expiresAt: Date.now() + 15_000 };
+        return list;
+    })();
+
+    usersInFlightPromise = runner;
+    try {
+        return await runner;
+    } finally {
+        if (usersInFlightPromise === runner) {
+            usersInFlightPromise = null;
+        }
+    }
 }
 
-export async function getUserById(id: string) {
+export async function getUserById(id: string, forceRefresh = false) {
     if (!id) return null;
-    const cached = userByIdCache.get(id);
-    if (cached && Date.now() < cached.expiresAt) {
-        return cached.data;
+    if (!forceRefresh) {
+        const cached = userByIdCache.get(id);
+        if (cached && Date.now() < cached.expiresAt) {
+            return cached.data;
+        }
     }
 
     if (rtdb) {
@@ -621,42 +662,95 @@ export async function getUserByUsername(username: string) {
         list.find(u => u && u.username && u.username.toLowerCase() === lower) ||
         null;
 
-    let usersList = await getUsers(false);
-    let found = findMatch(usersList);
-    if (!found) {
-        usersList = await getUsers(true);
-        found = findMatch(usersList);
+    // 1. Check warm in-memory users cache first
+    if (usersListCache && Date.now() < usersListCache.expiresAt) {
+        const cachedHit = findMatch(usersListCache.data);
+        if (cachedHit) return cachedHit;
     }
-    return found;
+
+    // 2. Indexed SQLite lookup -> fetch ONLY single user node from RTDB (users/{uid})
+    try {
+        await hydrateSQLiteFromBackupIfEmpty();
+        const rows = await db
+            .select({ id: sqUsers.id })
+            .from(sqUsers)
+            .where(
+                or(
+                    eq(sqUsers.username, trimmed),
+                    eq(sqUsers.mobile, trimmed),
+                    sql`lower(${sqUsers.username}) = ${lower}`
+                )
+            )
+            .limit(1);
+        if (rows.length > 0 && rows[0]?.id) {
+            return await getUserById(rows[0].id);
+        }
+    } catch (err: any) {
+        console.warn("[SQLITE INDEX LOOKUP] getUserByUsername fallback:", err?.message || err);
+    }
+
+    // 3. Fallback once if not found in SQLite
+    const usersList = await getUsers(false);
+    return findMatch(usersList);
 }
 
 export async function getUserByMobile(mobile: string) {
     if (!mobile) return null;
     const trimmed = mobile.trim();
-    const findMatch = (list: any[]) => list.find(u => u && u.mobile === trimmed) || null;
 
-    let usersList = await getUsers(false);
-    let found = findMatch(usersList);
-    if (!found) {
-        usersList = await getUsers(true);
-        found = findMatch(usersList);
+    if (usersListCache && Date.now() < usersListCache.expiresAt) {
+        const cachedHit = usersListCache.data.find(u => u && u.mobile === trimmed);
+        if (cachedHit) return cachedHit;
     }
-    return found;
+
+    try {
+        await hydrateSQLiteFromBackupIfEmpty();
+        const rows = await db
+            .select({ id: sqUsers.id })
+            .from(sqUsers)
+            .where(eq(sqUsers.mobile, trimmed))
+            .limit(1);
+        if (rows.length > 0 && rows[0]?.id) {
+            return await getUserById(rows[0].id);
+        }
+    } catch (err: any) {
+        console.warn("[SQLITE INDEX LOOKUP] getUserByMobile fallback:", err?.message || err);
+    }
+
+    const usersList = await getUsers(false);
+    return usersList.find(u => u && u.mobile === trimmed) || null;
 }
 
 export async function getUserByReferralCode(code: string) {
     if (!code) return null;
     const normalizedCode = code.trim().toUpperCase();
-    const findMatch = (list: any[]) =>
-        list.find(u => u && u.referralCode && String(u.referralCode).trim().toUpperCase() === normalizedCode) || null;
 
-    let usersList = await getUsers(false);
-    let found = findMatch(usersList);
-    if (!found) {
-        usersList = await getUsers(true);
-        found = findMatch(usersList);
+    if (usersListCache && Date.now() < usersListCache.expiresAt) {
+        const cachedHit = usersListCache.data.find(
+            u => u && u.referralCode && String(u.referralCode).trim().toUpperCase() === normalizedCode
+        );
+        if (cachedHit) return cachedHit;
     }
-    return found;
+
+    try {
+        await hydrateSQLiteFromBackupIfEmpty();
+        const rows = await db
+            .select({ id: sqUsers.id })
+            .from(sqUsers)
+            .where(sql`upper(trim(${sqUsers.referralCode})) = ${normalizedCode}`)
+            .limit(1);
+        if (rows.length > 0 && rows[0]?.id) {
+            return await getUserById(rows[0].id);
+        }
+    } catch (err: any) {
+        console.warn("[SQLITE INDEX LOOKUP] getUserByReferralCode fallback:", err?.message || err);
+    }
+
+    const usersList = await getUsers(false);
+    return (
+        usersList.find(u => u && u.referralCode && String(u.referralCode).trim().toUpperCase() === normalizedCode) ||
+        null
+    );
 }
 
 async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false) {
@@ -882,45 +976,185 @@ export async function updateUserBalance(id: string, amount: number) {
 export async function getUsersByReferrer(referralCode: string) {
     if (!referralCode) return [];
     const target = referralCode.trim().toUpperCase();
-    const usersList = await getUsers(false);
-    return usersList.filter(
-        (u: any) => u && u.referredBy && String(u.referredBy).trim().toUpperCase() === target
-    );
+
+    try {
+        await hydrateSQLiteFromBackupIfEmpty();
+        const rows = await db
+            .select()
+            .from(sqUsers)
+            .where(sql`upper(trim(${sqUsers.referredBy})) = ${target}`);
+        if (rows.length === 0) return [];
+
+        // Hydrate only the referred users individually (max 25 nodes) instead of fetching all users
+        const hydrated = await Promise.all(
+            rows.slice(0, 25).map(async (r: any) => (await getUserById(r.id)) || normalizeUser(r))
+        );
+        return hydrated.filter(Boolean);
+    } catch (err: any) {
+        console.warn("[SQLITE REFERRER LOOKUP] fallback:", err?.message || err);
+        return [];
+    }
 }
 
 
 // --- 2. TRANSACTION QUERIES (RTDB NODE: transactions/{id}) ---
-export async function getTransactions(userId?: string) {
-    let allTxs: any[] | null = null;
-
-    if (transactionsListCache && Date.now() < transactionsListCache.expiresAt) {
-        allTxs = transactionsListCache.data;
-    } else if (rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, "transactions")), "getTransactions");
-            if (snapshot.exists()) {
-                allTxs = rtdbValToArray(snapshot.val())
-                    .map(t => normalizeTransaction(t))
-                    .filter(Boolean)
-                    .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-                transactionsListCache = { data: allTxs, expiresAt: Date.now() + TRANSACTIONS_CACHE_TTL_MS };
+export async function getTransactions(userId?: string, forceRefresh = false) {
+    if (userId && userId !== "all") {
+        if (!forceRefresh) {
+            const userCached = userTransactionsCache.get(userId);
+            if (userCached && Date.now() < userCached.expiresAt) {
+                return userCached.data;
             }
-        } catch (err: any) {
-            console.warn("[RTDB FALLBACK] getTransactions fallback to SQLite:", err?.message || err);
+            if (transactionsListCache && Date.now() < transactionsListCache.expiresAt) {
+                const filtered = transactionsListCache.data.filter((t: any) => t && t.userId === userId);
+                userTransactionsCache.set(userId, { data: filtered, expiresAt: transactionsListCache.expiresAt });
+                return filtered;
+            }
         }
+
+        // Single-user path: query SQLite for this user's transaction IDs, then refresh only recent/pending RTDB nodes
+        await hydrateSQLiteFromBackupIfEmpty();
+        const rows = await db
+            .select()
+            .from(sqTransactions)
+            .where(eq(sqTransactions.userId, userId))
+            .orderBy(desc(sqTransactions.createdAt))
+            .limit(50);
+
+        const baseTxs = rows.map((t: any) => normalizeTransaction(t)).filter(Boolean);
+        if (rtdb && baseTxs.length > 0) {
+            const idsToRefresh = Array.from(
+                new Set([
+                    ...baseTxs.filter(t => t.status === "pending").map(t => t.id),
+                    ...baseTxs.slice(0, 15).map(t => t.id)
+                ])
+            ).slice(0, 20);
+
+            const refreshed = await Promise.all(
+                idsToRefresh.map(id => getTransactionById(id).catch(() => null))
+            );
+            const refreshedMap = new Map<string, any>();
+            for (const item of refreshed) {
+                if (item?.id) refreshedMap.set(item.id, item);
+            }
+            const merged = baseTxs
+                .map(t => refreshedMap.get(t.id) || t)
+                .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
+            userTransactionsCache.set(userId, { data: merged, expiresAt: Date.now() + TRANSACTIONS_CACHE_TTL_MS });
+            return merged;
+        }
+
+        userTransactionsCache.set(userId, { data: baseTxs, expiresAt: Date.now() + 10_000 });
+        return baseTxs;
     }
 
-    if (!allTxs) {
+    if (!forceRefresh && transactionsListCache && Date.now() < transactionsListCache.expiresAt) {
+        return transactionsListCache.data;
+    }
+    if (!forceRefresh && txsInFlightPromise) {
+        return txsInFlightPromise;
+    }
+
+    const runner = (async () => {
+        let allTxs: any[] | null = null;
+
+        if (rtdb) {
+            try {
+                const snapshot = await withRtdbTimeout(get(ref(rtdb, "transactions")), "getTransactions");
+                if (snapshot.exists()) {
+                    allTxs = rtdbValToArray(snapshot.val())
+                        .map(t => normalizeTransaction(t))
+                        .filter(Boolean)
+                        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
+                    transactionsListCache = { data: allTxs, expiresAt: Date.now() + TRANSACTIONS_CACHE_TTL_MS };
+                    return allTxs;
+                }
+            } catch (err: any) {
+                console.warn("[RTDB FALLBACK] getTransactions fallback to SQLite:", err?.message || err);
+            }
+        }
+
         await hydrateSQLiteFromBackupIfEmpty();
         const rows = await db.select().from(sqTransactions).orderBy(desc(sqTransactions.createdAt));
         allTxs = rows.map((t: any) => normalizeTransaction(t)).filter(Boolean);
         transactionsListCache = { data: allTxs, expiresAt: Date.now() + 10_000 };
+        return allTxs;
+    })();
+
+    txsInFlightPromise = runner;
+    try {
+        return await runner;
+    } finally {
+        if (txsInFlightPromise === runner) {
+            txsInFlightPromise = null;
+        }
+    }
+}
+
+export async function getTransactionByUtr(utr: string) {
+    if (!utr) return null;
+    const cleanLower = utr.trim().toLowerCase();
+    try {
+        await hydrateSQLiteFromBackupIfEmpty();
+        const rows = await db
+            .select()
+            .from(sqTransactions)
+            .where(sql`lower(trim(${sqTransactions.utr})) = ${cleanLower}`)
+            .limit(1);
+        if (rows.length > 0 && rows[0]?.id) {
+            return (await getTransactionById(rows[0].id)) || normalizeTransaction(rows[0]);
+        }
+    } catch (err: any) {
+        console.warn("[SQLITE UTR LOOKUP] failed:", err?.message || err);
+    }
+    return null;
+}
+
+export async function getRecentApprovedTransactions(limitCount = 15) {
+    if (recentApprovedTxsCache && Date.now() < recentApprovedTxsCache.expiresAt) {
+        return recentApprovedTxsCache.data.slice(0, limitCount);
     }
 
-    if (userId && userId !== "all") {
-        return allTxs.filter((t: any) => t && t.userId === userId);
+    if (transactionsListCache && Date.now() < transactionsListCache.expiresAt) {
+        const filtered = transactionsListCache.data.filter(
+            (t: any) => t && t.status === "approved" && (t.type === "deposit" || t.type === "withdrawal")
+        );
+        recentApprovedTxsCache = { data: filtered, expiresAt: Date.now() + RECENT_PUBLIC_TXS_CACHE_TTL_MS };
+        return filtered.slice(0, limitCount);
     }
-    return allTxs;
+
+    if (rtdb) {
+        try {
+            const snapshot = await withRtdbTimeout(
+                get(rtdbQuery(ref(rtdb, "transactions"), limitToLast(25))),
+                "getRecentApprovedTransactions"
+            );
+            if (snapshot.exists()) {
+                const list = rtdbValToArray(snapshot.val())
+                    .map(t => normalizeTransaction(t))
+                    .filter((t: any) => t && t.status === "approved" && (t.type === "deposit" || t.type === "withdrawal"))
+                    .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
+                if (list.length > 0) {
+                    recentApprovedTxsCache = { data: list, expiresAt: Date.now() + RECENT_PUBLIC_TXS_CACHE_TTL_MS };
+                    return list.slice(0, limitCount);
+                }
+            }
+        } catch (err: any) {
+            console.warn("[RTDB FALLBACK] getRecentApprovedTransactions:", err?.message || err);
+        }
+    }
+
+    await hydrateSQLiteFromBackupIfEmpty();
+    const rows = await db
+        .select()
+        .from(sqTransactions)
+        .orderBy(desc(sqTransactions.createdAt))
+        .limit(50);
+    const list = rows
+        .map((t: any) => normalizeTransaction(t))
+        .filter((t: any) => t && t.status === "approved" && (t.type === "deposit" || t.type === "withdrawal"));
+    recentApprovedTxsCache = { data: list, expiresAt: Date.now() + RECENT_PUBLIC_TXS_CACHE_TTL_MS };
+    return list.slice(0, limitCount);
 }
 
 export async function getTransactionById(id: string) {
@@ -1198,42 +1432,69 @@ async function readSQLiteBankAccounts(userId?: string) {
     return rows.map((b: any) => normalizeBankAccount(b));
 }
 
-export async function getBankAccounts(userId?: string) {
+export async function getBankAccounts(userId?: string, forceRefresh = false) {
     const cacheKey = userId && userId !== "all" ? userId : "all";
-    const cached = bankAccountsCache.get(cacheKey);
-    if (cached && Date.now() < cached.expiresAt) {
-        return cached.data;
-    }
+    if (!forceRefresh) {
+        const cached = bankAccountsCache.get(cacheKey);
+        if (cached && Date.now() < cached.expiresAt) {
+            return cached.data;
+        }
 
-    const allCached = bankAccountsCache.get("all");
-    if (cacheKey !== "all" && allCached && Date.now() < allCached.expiresAt) {
-        const filtered = allCached.data.filter((b: any) => b && b.userId === userId);
-        bankAccountsCache.set(cacheKey, { data: filtered, expiresAt: allCached.expiresAt });
-        return filtered;
-    }
-
-    if (rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, "bankAccounts")), "getBankAccounts");
-            if (snapshot.exists()) {
-                const allBanks = rtdbValToArray(snapshot.val()).map(b => normalizeBankAccount(b)).filter(Boolean);
-                bankAccountsCache.set("all", { data: allBanks, expiresAt: Date.now() + BANKS_CACHE_TTL_MS });
-                mirrorBanksToSQLiteAsync(allBanks);
-                if (cacheKey !== "all") {
-                    const filtered = allBanks.filter((b: any) => b && b.userId === userId);
-                    bankAccountsCache.set(cacheKey, { data: filtered, expiresAt: Date.now() + BANKS_CACHE_TTL_MS });
-                    return filtered;
-                }
-                return allBanks;
-            }
-        } catch (err: any) {
-            console.warn("[RTDB FALLBACK] getBankAccounts fallback to SQLite:", err?.message || err);
+        const allCached = bankAccountsCache.get("all");
+        if (cacheKey !== "all" && allCached && Date.now() < allCached.expiresAt) {
+            const filtered = allCached.data.filter((b: any) => b && b.userId === userId);
+            bankAccountsCache.set(cacheKey, { data: filtered, expiresAt: allCached.expiresAt });
+            return filtered;
         }
     }
 
-    const list = await readSQLiteBankAccounts(userId);
-    bankAccountsCache.set(cacheKey, { data: list, expiresAt: Date.now() + 15_000 });
-    return list;
+    // Single-user path: NEVER download entire bankAccounts collection
+    if (cacheKey !== "all") {
+        const localBanks = await readSQLiteBankAccounts(userId);
+        if (rtdb && localBanks.length > 0) {
+            const refreshed = await Promise.all(
+                localBanks.map((b: any) => getBankAccountById(b.id).catch(() => b))
+            );
+            const clean = refreshed.filter(Boolean);
+            bankAccountsCache.set(cacheKey, { data: clean, expiresAt: Date.now() + BANKS_CACHE_TTL_MS });
+            return clean;
+        }
+        bankAccountsCache.set(cacheKey, { data: localBanks, expiresAt: Date.now() + 15_000 });
+        return localBanks;
+    }
+
+    if (!forceRefresh && banksAllInFlightPromise) {
+        return banksAllInFlightPromise;
+    }
+
+    const runner = (async () => {
+        if (rtdb) {
+            try {
+                const snapshot = await withRtdbTimeout(get(ref(rtdb, "bankAccounts")), "getBankAccounts");
+                if (snapshot.exists()) {
+                    const allBanks = rtdbValToArray(snapshot.val()).map(b => normalizeBankAccount(b)).filter(Boolean);
+                    bankAccountsCache.set("all", { data: allBanks, expiresAt: Date.now() + BANKS_CACHE_TTL_MS });
+                    mirrorBanksToSQLiteAsync(allBanks);
+                    return allBanks;
+                }
+            } catch (err: any) {
+                console.warn("[RTDB FALLBACK] getBankAccounts fallback to SQLite:", err?.message || err);
+            }
+        }
+
+        const list = await readSQLiteBankAccounts("all");
+        bankAccountsCache.set("all", { data: list, expiresAt: Date.now() + 15_000 });
+        return list;
+    })();
+
+    banksAllInFlightPromise = runner;
+    try {
+        return await runner;
+    } finally {
+        if (banksAllInFlightPromise === runner) {
+            banksAllInFlightPromise = null;
+        }
+    }
 }
 
 export async function getBankAccountById(id: string) {
@@ -1440,36 +1701,87 @@ async function dualWriteSupportTicketToSQLite(id: string, ticketData: any, isUpd
     }
 }
 
-export async function getSupportTickets(userId?: string) {
-    let allTickets: any[] | null = null;
-
-    if (ticketsListCache && Date.now() < ticketsListCache.expiresAt) {
-        allTickets = ticketsListCache.data;
-    } else if (rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, "supportTickets")), "getSupportTickets");
-            if (snapshot.exists()) {
-                allTickets = rtdbValToArray(snapshot.val())
-                    .map(t => normalizeSupportTicket(t))
-                    .filter(Boolean)
-                    .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-                ticketsListCache = { data: allTickets, expiresAt: Date.now() + TICKETS_CACHE_TTL_MS };
+export async function getSupportTickets(userId?: string, forceRefresh = false) {
+    if (userId && userId !== "all") {
+        if (!forceRefresh) {
+            const userCached = userTicketsCache.get(userId);
+            if (userCached && Date.now() < userCached.expiresAt) {
+                return userCached.data;
             }
-        } catch (err: any) {
-            console.warn("[RTDB FALLBACK] getSupportTickets fallback to SQLite:", err?.message || err);
+            if (ticketsListCache && Date.now() < ticketsListCache.expiresAt) {
+                const filtered = ticketsListCache.data.filter((t: any) => t && t.userId === userId);
+                userTicketsCache.set(userId, { data: filtered, expiresAt: ticketsListCache.expiresAt });
+                return filtered;
+            }
+        }
+
+        const rows = await db
+            .select()
+            .from(sqSupportTickets)
+            .where(eq(sqSupportTickets.userId, userId))
+            .orderBy(desc(sqSupportTickets.createdAt))
+            .limit(25);
+        const localTickets = rows.map((t: any) => normalizeSupportTicket(t)).filter(Boolean);
+        if (rtdb && localTickets.length > 0) {
+            const refreshed = await Promise.all(
+                localTickets.map(async (t: any) => {
+                    try {
+                        const snap = await withRtdbTimeout(get(ref(rtdb!, `supportTickets/${t.id}`)), "getSupportTicketById");
+                        if (snap.exists()) return normalizeSupportTicket({ ...snap.val(), id: t.id });
+                    } catch {
+                        // fallback to SQLite row
+                    }
+                    return t;
+                })
+            );
+            const clean = refreshed
+                .filter(Boolean)
+                .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
+            userTicketsCache.set(userId, { data: clean, expiresAt: Date.now() + TICKETS_CACHE_TTL_MS });
+            return clean;
+        }
+        userTicketsCache.set(userId, { data: localTickets, expiresAt: Date.now() + 10_000 });
+        return localTickets;
+    }
+
+    if (!forceRefresh && ticketsListCache && Date.now() < ticketsListCache.expiresAt) {
+        return ticketsListCache.data;
+    }
+    if (!forceRefresh && ticketsInFlightPromise) {
+        return ticketsInFlightPromise;
+    }
+
+    const runner = (async () => {
+        if (rtdb) {
+            try {
+                const snapshot = await withRtdbTimeout(get(ref(rtdb, "supportTickets")), "getSupportTickets");
+                if (snapshot.exists()) {
+                    const allTickets = rtdbValToArray(snapshot.val())
+                        .map(t => normalizeSupportTicket(t))
+                        .filter(Boolean)
+                        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
+                    ticketsListCache = { data: allTickets, expiresAt: Date.now() + TICKETS_CACHE_TTL_MS };
+                    return allTickets;
+                }
+            } catch (err: any) {
+                console.warn("[RTDB FALLBACK] getSupportTickets fallback to SQLite:", err?.message || err);
+            }
+        }
+
+        const rows = await db.select().from(sqSupportTickets).orderBy(desc(sqSupportTickets.createdAt));
+        const allTickets = rows.map((t: any) => normalizeSupportTicket(t)).filter(Boolean);
+        ticketsListCache = { data: allTickets, expiresAt: Date.now() + 10_000 };
+        return allTickets;
+    })();
+
+    ticketsInFlightPromise = runner;
+    try {
+        return await runner;
+    } finally {
+        if (ticketsInFlightPromise === runner) {
+            ticketsInFlightPromise = null;
         }
     }
-
-    if (!allTickets) {
-        const rows = await db.select().from(sqSupportTickets).orderBy(desc(sqSupportTickets.createdAt));
-        allTickets = rows.map((t: any) => normalizeSupportTicket(t)).filter(Boolean);
-        ticketsListCache = { data: allTickets, expiresAt: Date.now() + 10_000 };
-    }
-
-    if (userId && userId !== "all") {
-        return allTickets.filter((t: any) => t && t.userId === userId);
-    }
-    return allTickets;
 }
 
 export async function saveSupportTicket(ticket: any) {
@@ -1508,7 +1820,7 @@ export async function updateSupportTicket(id: string, data: any) {
 }
 
 
-// --- 5. NOTIFICATION QUERIES (RTDB NODE: notifications/{id}, capped at latest 50) ---
+// --- 5. NOTIFICATION QUERIES (RTDB NODE: notifications/{userId}/{id}, capped at latest 25) ---
 function flattenNotificationSnapshot(val: any, fallbackUserId?: string): any[] {
     if (!val || typeof val !== "object") return [];
     const results: any[] = [];
@@ -1543,23 +1855,14 @@ function flattenNotificationSnapshot(val: any, fallbackUserId?: string): any[] {
 
 export async function getNotifications(userId?: string) {
     try {
+        const itemsById = new Map<string, any>();
+
         if (rtdb) {
             try {
-                const itemsById = new Map<string, any>();
-
-                const globalSnap = await withRtdbTimeout(
-                    get(rtdbQuery(ref(rtdb, "notifications"), limitToLast(50))),
-                    "getNotifications"
-                );
-                if (globalSnap.exists()) {
-                    for (const item of flattenNotificationSnapshot(globalSnap.val())) {
-                        itemsById.set(item.id, item);
-                    }
-                }
-
                 if (userId && userId !== "all") {
+                    // Single-user path: NEVER fetch top-level notifications collection
                     const userSnap = await withRtdbTimeout(
-                        get(rtdbQuery(ref(rtdb, `notifications/${userId}`), limitToLast(50))),
+                        get(rtdbQuery(ref(rtdb, `notifications/${userId}`), limitToLast(25))),
                         "getUserNotifications"
                     );
                     if (userSnap.exists()) {
@@ -1567,23 +1870,23 @@ export async function getNotifications(userId?: string) {
                             itemsById.set(item.id, item);
                         }
                     }
-                }
-
-                let list = Array.from(itemsById.values());
-                if (userId && userId !== "all") {
-                    list = list.filter(n => n.userId === userId);
-                }
-
-                if (list.length > 0) {
-                    return list
-                        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt))
-                        .slice(0, 50);
+                } else {
+                    const globalSnap = await withRtdbTimeout(
+                        get(rtdbQuery(ref(rtdb, "notifications"), limitToLast(25))),
+                        "getNotifications"
+                    );
+                    if (globalSnap.exists()) {
+                        for (const item of flattenNotificationSnapshot(globalSnap.val())) {
+                            itemsById.set(item.id, item);
+                        }
+                    }
                 }
             } catch (rtdbErr: any) {
                 console.warn(`[RTDB FALLBACK] getNotifications fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
             }
         }
 
+        // Merge recent SQLite notifications (capped at 25) so newly created notifications are always included
         let rows;
         if (userId && userId !== "all") {
             rows = await db
@@ -1591,18 +1894,28 @@ export async function getNotifications(userId?: string) {
                 .from(sqNotifications)
                 .where(eq(sqNotifications.userId, userId))
                 .orderBy(desc(sqNotifications.createdAt))
-                .limit(50);
+                .limit(25);
         } else {
             rows = await db
                 .select()
                 .from(sqNotifications)
                 .orderBy(desc(sqNotifications.createdAt))
-                .limit(50);
+                .limit(25);
         }
-        return rows.map((n: any) => ({
-            ...n,
-            read: !!n.read
-        }));
+        for (const n of rows) {
+            if (!itemsById.has(n.id)) {
+                itemsById.set(n.id, { ...n, read: !!n.read });
+            }
+        }
+
+        let list = Array.from(itemsById.values());
+        if (userId && userId !== "all") {
+            list = list.filter(n => n.userId === userId);
+        }
+
+        return list
+            .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt))
+            .slice(0, 25);
     } catch (err: any) {
         console.error("getNotifications failed:", err?.message || err);
         return [];
@@ -1644,9 +1957,10 @@ export async function createNotification(notif: any) {
 
     if (rtdb) {
         try {
+            const targetPath = notifData.userId ? `notifications/${notifData.userId}/${id}` : `notifications/${id}`;
             await withRtdbTimeout(
                 set(
-                    ref(rtdb, `notifications/${id}`),
+                    ref(rtdb, targetPath),
                     sanitizeForRtdb({
                         ...notifData,
                         createdAt: createdAt.toISOString()
@@ -1697,24 +2011,16 @@ export async function saveNotification(notif: any) {
 
             if (rtdb) {
                 try {
-                    await withRtdbTimeout(
-                        set(ref(rtdb, `notifications/${notif.id}`), sanitizeForRtdb(payload)),
-                        "saveNotification"
-                    );
                     if (updatedUserId) {
-                        const nQuery = rtdbQuery(ref(rtdb, `notifications/${updatedUserId}`), limitToLast(50));
-                        const snapshot = await withRtdbTimeout(get(nQuery), "saveNotificationLegacyLookup");
-                        if (snapshot.exists()) {
-                            const val = snapshot.val();
-                            for (const [subKey, subVal] of Object.entries(val || {}) as any[]) {
-                                if (subVal && (subVal.id === notif.id || subKey === notif.id)) {
-                                    await withRtdbTimeout(
-                                        set(ref(rtdb, `notifications/${updatedUserId}/${subKey}`), sanitizeForRtdb(payload)),
-                                        "saveNotificationLegacyUpdate"
-                                    );
-                                }
-                            }
-                        }
+                        await withRtdbTimeout(
+                            set(ref(rtdb, `notifications/${updatedUserId}/${notif.id}`), sanitizeForRtdb(payload)),
+                            "saveNotification"
+                        );
+                    } else {
+                        await withRtdbTimeout(
+                            set(ref(rtdb, `notifications/${notif.id}`), sanitizeForRtdb(payload)),
+                            "saveNotification"
+                        );
                     }
                 } catch (rtdbErr: any) {
                     console.warn("[RTDB] saveNotification update failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
@@ -1739,21 +2045,23 @@ export async function markNotificationRead(id: string) {
 
         if (rtdb) {
             try {
-                const flatSnap = await withRtdbTimeout(get(ref(rtdb, `notifications/${id}`)), "markNotificationReadFlat");
-                if (flatSnap.exists()) {
-                    await withRtdbTimeout(update(ref(rtdb, `notifications/${id}`), { read: true }), "markNotificationReadSet");
-                }
                 if (existing?.userId) {
-                    const nQuery = rtdbQuery(ref(rtdb, `notifications/${existing.userId}`), limitToLast(50));
-                    const snapshot = await withRtdbTimeout(get(nQuery), "markNotificationReadLegacy");
-                    if (snapshot.exists()) {
-                        const val = snapshot.val();
-                        for (const [subKey, subVal] of Object.entries(val || {}) as any[]) {
-                            if (subVal && (subVal.id === id || subKey === id)) {
-                                await withRtdbTimeout(
-                                    update(ref(rtdb, `notifications/${existing.userId}/${subKey}`), { read: true }),
-                                    "markNotificationReadLegacySet"
-                                );
+                    const userNotifRef = ref(rtdb, `notifications/${existing.userId}/${id}`);
+                    const userNotifSnap = await withRtdbTimeout(get(userNotifRef), "markNotificationReadDirect");
+                    if (userNotifSnap.exists()) {
+                        await withRtdbTimeout(update(userNotifRef, { read: true }), "markNotificationReadDirectSet");
+                    } else {
+                        const nQuery = rtdbQuery(ref(rtdb, `notifications/${existing.userId}`), limitToLast(25));
+                        const snapshot = await withRtdbTimeout(get(nQuery), "markNotificationReadLegacy");
+                        if (snapshot.exists()) {
+                            const val = snapshot.val();
+                            for (const [subKey, subVal] of Object.entries(val || {}) as any[]) {
+                                if (subVal && (subVal.id === id || subKey === id)) {
+                                    await withRtdbTimeout(
+                                        update(ref(rtdb, `notifications/${existing.userId}/${subKey}`), { read: true }),
+                                        "markNotificationReadLegacySet"
+                                    );
+                                }
                             }
                         }
                     }
@@ -1778,34 +2086,48 @@ async function readSQLiteSiteSettings() {
     return normalizeSiteSettings(rows[0]);
 }
 
-export async function getSiteSettings() {
-    if (siteSettingsCache && Date.now() < siteSettingsCache.expiresAt) {
+export async function getSiteSettings(forceRefresh = false) {
+    if (!forceRefresh && siteSettingsCache && Date.now() < siteSettingsCache.expiresAt) {
         return siteSettingsCache.data;
     }
+    if (!forceRefresh && settingsInFlightPromise) {
+        return settingsInFlightPromise;
+    }
 
-    if (rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, "settings")), "getSiteSettings");
-            if (snapshot.exists()) {
-                const val = snapshot.val();
-                const rawSettings = val?.admin && typeof val.admin === "object" ? val.admin : val;
-                const data = normalizeSiteSettings(rawSettings);
-                if (data) {
-                    siteSettingsCache = { data, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
-                    return data;
+    const runner = (async () => {
+        if (rtdb) {
+            try {
+                const snapshot = await withRtdbTimeout(get(ref(rtdb, "settings")), "getSiteSettings");
+                if (snapshot.exists()) {
+                    const val = snapshot.val();
+                    const rawSettings = val?.admin && typeof val.admin === "object" ? val.admin : val;
+                    const data = normalizeSiteSettings(rawSettings);
+                    if (data) {
+                        siteSettingsCache = { data, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+                        return data;
+                    }
                 }
+            } catch (err: any) {
+                console.warn("[RTDB FALLBACK] getSiteSettings fallback to SQLite:", err?.message || err);
             }
-        } catch (err: any) {
-            console.warn("[RTDB FALLBACK] getSiteSettings fallback to SQLite:", err?.message || err);
+        }
+
+        await hydrateSQLiteFromBackupIfEmpty();
+        const settings = await readSQLiteSiteSettings();
+        if (settings) {
+            siteSettingsCache = { data: settings, expiresAt: Date.now() + 15_000 };
+        }
+        return settings;
+    })();
+
+    settingsInFlightPromise = runner;
+    try {
+        return await runner;
+    } finally {
+        if (settingsInFlightPromise === runner) {
+            settingsInFlightPromise = null;
         }
     }
-
-    await hydrateSQLiteFromBackupIfEmpty();
-    const settings = await readSQLiteSiteSettings();
-    if (settings) {
-        siteSettingsCache = { data: settings, expiresAt: Date.now() + 15_000 };
-    }
-    return settings;
 }
 
 export async function saveSiteSettings(data: any) {
@@ -1909,34 +2231,19 @@ function flattenLoginHistoryVal(val: any, fallbackUserId?: string): any[] {
 
 export async function getLoginHistory(userId: string) {
     try {
-        if (rtdb) {
-            try {
-                const itemsById = new Map<string, any>();
+        const itemsById = new Map<string, any>();
 
-                const [globalSnap, userSnap] = await withRtdbTimeout(
-                    Promise.all([
-                        get(rtdbQuery(ref(rtdb, "loginHistory"), limitToLast(50))),
-                        get(rtdbQuery(ref(rtdb, `loginHistory/${userId}`), limitToLast(50)))
-                    ]),
+        if (rtdb && userId) {
+            try {
+                // Fetch ONLY this user's loginHistory node, capped at 25 latest records
+                const userSnap = await withRtdbTimeout(
+                    get(rtdbQuery(ref(rtdb, `loginHistory/${userId}`), limitToLast(25))),
                     "getLoginHistory"
                 );
-
-                if (globalSnap.exists()) {
-                    for (const item of flattenLoginHistoryVal(globalSnap.val())) {
-                        if (item.userId === userId) itemsById.set(item.id, item);
-                    }
-                }
                 if (userSnap.exists()) {
                     for (const item of flattenLoginHistoryVal(userSnap.val(), userId)) {
                         itemsById.set(item.id, item);
                     }
-                }
-
-                const items = Array.from(itemsById.values());
-                if (items.length > 0) {
-                    return items
-                        .sort((a, b) => normalizeTimestampMs(b.timestamp) - normalizeTimestampMs(a.timestamp))
-                        .slice(0, 50);
                 }
             } catch (rtdbErr: any) {
                 console.warn(`[RTDB FALLBACK] getLoginHistory fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
@@ -1948,8 +2255,16 @@ export async function getLoginHistory(userId: string) {
             .from(sqLoginHistory)
             .where(eq(sqLoginHistory.userId, userId))
             .orderBy(desc(sqLoginHistory.timestamp))
-            .limit(50);
-        return rows;
+            .limit(25);
+        for (const row of rows) {
+            if (!itemsById.has(row.id)) {
+                itemsById.set(row.id, row);
+            }
+        }
+
+        return Array.from(itemsById.values())
+            .sort((a, b) => normalizeTimestampMs(b.timestamp) - normalizeTimestampMs(a.timestamp))
+            .slice(0, 25);
     } catch (err: any) {
         console.error("getLoginHistory failed:", err?.message || err);
         return [];
@@ -1990,9 +2305,10 @@ export async function addLoginHistory(entry: any) {
 
     if (rtdb) {
         try {
+            const targetPath = entryData.userId ? `loginHistory/${entryData.userId}/${id}` : `loginHistory/${id}`;
             await withRtdbTimeout(
                 set(
-                    ref(rtdb, `loginHistory/${id}`),
+                    ref(rtdb, targetPath),
                     sanitizeForRtdb({
                         ...entryData,
                         timestamp: timestamp.toISOString()
@@ -2117,11 +2433,19 @@ export async function getUserActivityLogs(options: {
 }) {
     try {
         const page = options.page || 1;
-        const limitVal = options.limit || 50;
+        const limitVal = Math.min(options.limit || 25, 25);
         const offset = (page - 1) * limitVal;
 
-        const usersList = (await getUsers()) as any[];
-        const userMap = new Map<string, any>(usersList.map(u => [u.id, u]));
+        const userMap = new Map<string, any>();
+        if (options.userId) {
+            const singleUser = await getUserById(options.userId);
+            if (singleUser) userMap.set(singleUser.id, singleUser);
+        } else if (usersListCache && Date.now() < usersListCache.expiresAt) {
+            for (const u of usersListCache.data) userMap.set(u.id, u);
+        } else {
+            const localUsers = await readAllSQLiteUsers();
+            for (const u of localUsers) userMap.set(u.id, u);
+        }
 
         const logsById = new Map<string, any>();
 
@@ -2129,8 +2453,8 @@ export async function getUserActivityLogs(options: {
             try {
                 const [logsSnap, legacySnap] = await withRtdbTimeout(
                     Promise.all([
-                        get(rtdbQuery(ref(rtdb, "userActivityLogs"), limitToLast(200))),
-                        get(rtdbQuery(ref(rtdb, "userActivity"), limitToLast(50)))
+                        get(rtdbQuery(ref(rtdb, "userActivityLogs"), limitToLast(25))),
+                        get(rtdbQuery(ref(rtdb, "userActivity"), limitToLast(25)))
                     ]),
                     "getUserActivityLogs"
                 );
@@ -2276,14 +2600,33 @@ export async function updateUserPresence(userId: string, isOnline: boolean) {
     }
 }
 
-export async function getAllPresenceMap(): Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> {
+export async function getAllPresenceMap(forceRefresh = false): Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> {
     if (!rtdb) return {};
+    if (!forceRefresh && presenceMapCache && Date.now() < presenceMapCache.expiresAt) {
+        return presenceMapCache.data;
+    }
+    if (!forceRefresh && presenceInFlightPromise) {
+        return presenceInFlightPromise;
+    }
+
+    const runner = (async () => {
+        try {
+            const snapshot = await withRtdbTimeout(get(ref(rtdb!, "presence")), "getAllPresenceMap");
+            const val = snapshot.exists() ? snapshot.val() : {};
+            const clean = val && typeof val === "object" ? val : {};
+            presenceMapCache = { data: clean, expiresAt: Date.now() + PRESENCE_CACHE_TTL_MS };
+            return clean;
+        } catch {
+            return {};
+        }
+    })();
+
+    presenceInFlightPromise = runner;
     try {
-        const snapshot = await withRtdbTimeout(get(ref(rtdb, "presence")), "getAllPresenceMap");
-        if (!snapshot.exists()) return {};
-        const val = snapshot.val();
-        return val && typeof val === "object" ? val : {};
-    } catch {
-        return {};
+        return await runner;
+    } finally {
+        if (presenceInFlightPromise === runner) {
+            presenceInFlightPromise = null;
+        }
     }
 }

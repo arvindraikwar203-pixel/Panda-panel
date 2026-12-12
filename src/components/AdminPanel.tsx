@@ -1,5 +1,4 @@
 import { apiFetch } from "../lib/api";
-import { rtdb, ref, get } from "../lib/firebase";
 import {
   formatSafeDate,
   formatSafeTime,
@@ -105,51 +104,35 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
   const [withdrawalSearch, setWithdrawalSearch] = useState("");
   const [creditAmount, setCreditAmount] = useState<{ [userId: string]: string }>({});
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
-  const [presenceMap, setPresenceMap] = useState<Record<string, any>>({});
+  const [ticketsLoaded, setTicketsLoaded] = useState(false);
 
-  const fetchPresence = async () => {
-    if (!rtdb) return;
-    try {
-      const snapshot = await get(ref(rtdb, "presence"));
-      const val = snapshot?.exists() ? snapshot.val() : null;
-      setPresenceMap(val && typeof val === "object" ? val : {});
-    } catch (err: any) {
-      console.warn("[RTDB PRESENCE] Failed to read presence:", err?.message || err);
-    }
-  };
-
-  const handleRefreshAll = () => {
+  const handleRefreshAll = (forceRefresh = true) => {
     setLoading(true);
     setLastRefreshed(new Date());
-    Promise.all([
-      fetchDashboardStats(),
-      fetchUsers(),
-      fetchTickets(),
-      fetchSettings(),
-      fetchPresence()
-    ]).finally(() => {
-      setTimeout(() => setLoading(false), 600);
+    const tasks: Promise<any>[] = [
+      fetchDashboardStats(forceRefresh),
+      fetchUsers(forceRefresh),
+      fetchSettings(forceRefresh),
+    ];
+    if (tab === "tickets" || ticketsLoaded) {
+      tasks.push(fetchTickets(forceRefresh));
+    }
+    Promise.all(tasks).finally(() => {
+      setTimeout(() => setLoading(false), 300);
     });
   };
 
-  // Live Activity Polling using one-shot RTDB get() calls
+  // One-time fetch on mount/token change (no background polling intervals)
   useEffect(() => {
-    handleRefreshAll();
-    
-    // Auto-refresh every 30 seconds while tab is visible to keep RTDB connections low
-    const interval = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
-      setLastRefreshed(new Date());
-      fetchDashboardStats();
-      fetchUsers();
-      fetchTickets();
-      fetchPresence();
-    }, 30000);
-
-    return () => clearInterval(interval);
+    handleRefreshAll(false);
   }, [token]);
+
+  // Lazy-load support tickets only when Support Tickets tab is opened
+  useEffect(() => {
+    if (tab === "tickets" && !ticketsLoaded) {
+      fetchTickets(false);
+    }
+  }, [tab, ticketsLoaded]);
 
   // Send notification state
   const [notifTitle, setNotifTitle] = useState("");
@@ -177,67 +160,12 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
-  // Permanent Activity Logs State
-  const [activityLogs, setActivityLogs] = useState<any[]>([]);
-  const [activityTotal, setActivityTotal] = useState(0);
-  const [activityPage, setActivityPage] = useState(1);
-  const [activityLimit] = useState(25);
-  const [activityTypeFilter, setActivityTypeFilter] = useState("all");
-  const [activityUserFilter, setActivityUserFilter] = useState("all");
-  const [activitySearch, setActivitySearch] = useState("");
-  const [activityStartDate, setActivityStartDate] = useState("");
-  const [activityEndDate, setActivityEndDate] = useState("");
-  const [activityLoading, setActivityLoading] = useState(false);
-
-  const fetchActivityLogs = async () => {
+  const fetchDashboardStats = async (forceRefresh = false) => {
     try {
-      setActivityLoading(true);
-      const queryParams = new URLSearchParams({
-        page: activityPage.toString(),
-        limit: activityLimit.toString(),
-        ...(activityTypeFilter !== "all" && { type: activityTypeFilter }),
-        ...(activityUserFilter !== "all" && { userId: activityUserFilter }),
-        ...(activitySearch.trim() && { search: activitySearch.trim() }),
-        ...(activityStartDate && { startDate: activityStartDate }),
-        ...(activityEndDate && { endDate: activityEndDate }),
-      });
-
-      const response = await apiFetch(`/api/admin/activity-logs?${queryParams.toString()}`, {
-        headers: { "Authorization": `Bearer ${token}` }
-      });
-      if (response.ok) {
-        const data = await response.json();
-        setActivityLogs(data.logs || []);
-        setActivityTotal(data.total || 0);
-      }
-    } catch (err) {
-      console.error("Failed to load activity logs:", err);
-    } finally {
-      setActivityLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (tab === "activity") {
-      fetchActivityLogs();
-    }
-  }, [tab, activityPage, activityTypeFilter, activityUserFilter, activityStartDate, activityEndDate]);
-
-  useEffect(() => {
-    if (tab === "activity") {
-      const handler = setTimeout(() => {
-        setActivityPage(1);
-        fetchActivityLogs();
-      }, 400);
-      return () => clearTimeout(handler);
-    }
-  }, [activitySearch]);
-
-  const fetchDashboardStats = async () => {
-    try {
-      const response = await apiFetch("/api/admin/dashboard-stats", {
-        headers: { "Authorization": `Bearer ${token}` }
-      });
+      const response = await apiFetch(
+        forceRefresh ? "/api/admin/dashboard-stats?refresh=true" : "/api/admin/dashboard-stats",
+        { headers: { "Authorization": `Bearer ${token}` } }
+      );
       if (!response.ok) return;
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
@@ -256,11 +184,12 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
     }
   };
 
-  const fetchUsers = async () => {
+  const fetchUsers = async (forceRefresh = false) => {
     try {
-      const response = await apiFetch("/api/admin/users", {
-        headers: { "Authorization": `Bearer ${token}` }
-      });
+      const response = await apiFetch(
+        forceRefresh ? "/api/admin/users?refresh=true" : "/api/admin/users",
+        { headers: { "Authorization": `Bearer ${token}` } }
+      );
       if (!response.ok) return;
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
@@ -273,26 +202,28 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
     }
   };
 
-  const fetchTickets = async () => {
+  const fetchTickets = async (forceRefresh = false) => {
     try {
-      const response = await apiFetch("/api/admin/tickets", {
-        headers: { "Authorization": `Bearer ${token}` }
-      });
+      const response = await apiFetch(
+        forceRefresh ? "/api/admin/tickets?refresh=true" : "/api/admin/tickets",
+        { headers: { "Authorization": `Bearer ${token}` } }
+      );
       if (!response.ok) return;
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (Array.isArray(data)) {
         setTickets(data);
+        setTicketsLoaded(true);
       }
     } catch (err) {
       console.error("Error loading admin support tickets", err);
     }
   };
 
-  const fetchSettings = async () => {
+  const fetchSettings = async (forceRefresh = false) => {
     try {
-      const response = await apiFetch("/api/settings");
+      const response = await apiFetch(forceRefresh ? "/api/settings?refresh=true" : "/api/settings");
       if (!response.ok) return;
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
@@ -633,7 +564,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
   const totalClientBalance = safeUsers.reduce((sum, u) => sum + safeNumber(u?.walletBalance, 0), 0);
   const totalClientEarnings = safeUsers.reduce((sum, u) => sum + safeNumber(u?.totalEarnings, 0), 0);
   const totalReferralIncome = safeUsers.reduce((sum, u) => sum + safeNumber((u as any)?.referralIncome, 0), 0);
-  const liveOnlineCount = safeUsers.filter(u => resolvePresenceOnline(u, presenceMap?.[u?.id])).length || safeNumber(stats?.onlineUsers, 0);
+  const liveOnlineCount = safeUsers.filter(u => resolvePresenceOnline(u)).length || safeNumber(stats?.onlineUsers, 0);
 
   const pendingDepositsList = safeTransactions.filter(t => t?.type === "deposit" && t?.status === "pending");
   const allWithdrawalsList = safeTransactions.filter(t => t?.type === "withdrawal");
@@ -695,10 +626,12 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
         </div>
 
         <button 
-          onClick={handleRefreshAll}
-          className="p-2.5 bg-[#05070D] hover:bg-slate-850 border border-slate-800 rounded-xl text-slate-400 hover:text-red-400 transition"
+          onClick={() => handleRefreshAll(true)}
+          disabled={loading}
+          className="px-3 py-2 bg-[#05070D] hover:bg-slate-900 border border-slate-800 rounded-xl text-slate-200 hover:text-red-400 transition flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider shrink-0 disabled:opacity-60"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`w-3.5 h-3.5 text-red-500 ${loading ? "animate-spin" : ""}`} />
+          <span>{loading ? "Refreshing..." : "Refresh Data"}</span>
         </button>
       </div>
 
@@ -769,9 +702,9 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
           }`}
         >
           <span>Support Tickets</span>
-          {safeTickets.filter(t => t?.status === "open").length > 0 && (
+          {(ticketsLoaded ? safeTickets.filter(t => t?.status === "open").length : safeNumber(stats?.openTickets, 0)) > 0 && (
             <span className="bg-white text-red-600 text-[10px] font-black px-1.5 py-0.2 rounded-full">
-              {safeTickets.filter(t => t?.status === "open").length}
+              {ticketsLoaded ? safeTickets.filter(t => t?.status === "open").length : safeNumber(stats?.openTickets, 0)}
             </span>
           )}
         </button>
@@ -1274,9 +1207,8 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                 );
               })
               .map((u, idx) => {
-                const pData = u?.id ? presenceMap?.[u.id] : null;
-                const isUserOnline = resolvePresenceOnline(u, pData);
-                const resolvedLastActive = resolveLastActive(u, pData);
+                const isUserOnline = resolvePresenceOnline(u);
+                const resolvedLastActive = resolveLastActive(u);
                 return (
                 <div key={u?.id || `user-${idx}`} className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-3 shadow-xl">
                   <div className="flex justify-between items-start text-xs border-b border-slate-800 pb-2.5">
@@ -1493,21 +1425,20 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
               Live User Activity
             </h3>
             <div className="text-[10px] text-slate-500 font-mono font-bold uppercase tracking-tight">
-              Auto-refreshing every 30s &bull; Last: {formatSafeTime(lastRefreshed, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              Manual sync &bull; Last: {formatSafeTime(lastRefreshed, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {[...safeUsers]
               .sort((a, b) => {
-                const dateA = getSafeTimestamp(resolveLastActive(a, presenceMap?.[a?.id]));
-                const dateB = getSafeTimestamp(resolveLastActive(b, presenceMap?.[b?.id]));
+                const dateA = getSafeTimestamp(resolveLastActive(a));
+                const dateB = getSafeTimestamp(resolveLastActive(b));
                 return dateB - dateA;
               })
               .map((u, idx) => {
-                const pData = u?.id ? presenceMap?.[u.id] : null;
-                const isOnline = resolvePresenceOnline(u, pData);
-                const resolvedLastActive = resolveLastActive(u, pData);
+                const isOnline = resolvePresenceOnline(u);
+                const resolvedLastActive = resolveLastActive(u);
                 const safeHistory = Array.isArray(u?.loginHistory) ? u.loginHistory.filter(Boolean) : [];
                 const latestHistory = safeHistory.length > 0 ? safeHistory[safeHistory.length - 1] : null;
                 const latestAction = latestHistory ? (latestHistory as any)?.action : null;

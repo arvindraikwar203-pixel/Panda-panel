@@ -3,7 +3,7 @@ import {
   Wallet, TrendingUp, Users, HelpCircle, Bell, ArrowDown, 
   ArrowUp, History, MessageSquare, Clipboard, ExternalLink, ShieldCheck, 
   ShieldAlert, Shield, Clock, Headset, BarChart3, Send, Plus, Lock,
-  Bitcoin, Smartphone
+  Bitcoin, Smartphone, RefreshCw
 } from "lucide-react";
 import { motion } from "motion/react";
 import LiveActivityTicker from "./LiveActivityTicker";
@@ -16,6 +16,7 @@ interface UserDashboardProps {
   transactions: Transaction[];
   onNavigate: (tab: "dashboard" | "deposit" | "withdraw" | "banks" | "referrals" | "support" | "profile" | "crypto") => void;
   onRefresh: () => void;
+  refreshing?: boolean;
   unreadNotificationsCount: number;
   onOpenNotifications: () => void;
   onKycSubmit: () => void;
@@ -31,6 +32,7 @@ export default function UserDashboard({
   transactions, 
   onNavigate, 
   onRefresh, 
+  refreshing = false,
   unreadNotificationsCount, 
   onOpenNotifications,
   onKycSubmit,
@@ -83,6 +85,24 @@ export default function UserDashboard({
 
   return (
     <div className="space-y-6">
+      {/* Top Action Bar with Manual Refresh Data */}
+      <div className="flex items-center justify-between px-1">
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-green-500" />
+          <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+            Account Overview
+          </span>
+        </div>
+        <button
+          onClick={onRefresh}
+          disabled={refreshing}
+          className="bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-black text-slate-200 uppercase tracking-wider transition active:scale-95 disabled:opacity-60"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 text-red-500 ${refreshing ? "animate-spin" : ""}`} />
+          <span>{refreshing ? "Refreshing..." : "Refresh Data"}</span>
+        </button>
+      </div>
+
       {/* Balance & Commission Section */}
       <div className="grid grid-cols-12 gap-3">
         {/* Main Balance Card */}

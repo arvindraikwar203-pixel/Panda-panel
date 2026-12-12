@@ -52,7 +52,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
 export default function App() {
   const [splash, setSplash] = useState(true);
   const [token, setToken] = useState<string | null>(localStorage.getItem("panda_token"));
-  const { activities, isLocked: tickerLocked } = useLiveActivity();
+  const { activities, isLocked: tickerLocked, refresh: refreshLiveActivity } = useLiveActivity();
   const [user, setUser] = useState<User | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -107,9 +107,9 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
 
-  const fetchProfile = async (authToken: string) => {
+  const fetchProfile = async (authToken: string, forceRefresh = false) => {
     try {
-      const response = await apiFetch("/api/auth/profile", {
+      const response = await apiFetch(forceRefresh ? "/api/auth/profile?refresh=true" : "/api/auth/profile", {
         headers: { "Authorization": `Bearer ${authToken}` }
       });
       const contentType = response.headers.get("content-type");
@@ -131,10 +131,10 @@ export default function App() {
     }
   };
 
-  const fetchStats = async (authToken: string) => {
+  const fetchStats = async (authToken: string, forceRefresh = false) => {
     try {
       setLoadingStats(true);
-      const response = await apiFetch("/api/dashboard-stats", {
+      const response = await apiFetch(forceRefresh ? "/api/dashboard-stats?refresh=true" : "/api/dashboard-stats", {
         headers: { "Authorization": `Bearer ${authToken}` }
       });
       const contentType = response.headers.get("content-type");
@@ -176,9 +176,9 @@ export default function App() {
     }
   };
 
-  const fetchBanks = async (authToken: string) => {
+  const fetchBanks = async (authToken: string, forceRefresh = false) => {
     try {
-      const response = await apiFetch("/api/banks", {
+      const response = await apiFetch(forceRefresh ? "/api/banks?refresh=true" : "/api/banks", {
         headers: { "Authorization": `Bearer ${authToken}` }
       });
       if (!response.ok) return;
@@ -193,9 +193,9 @@ export default function App() {
     }
   };
 
-  const fetchGlobalSettings = async () => {
+  const fetchGlobalSettings = async (forceRefresh = false) => {
     try {
-      const response = await apiFetch("/api/settings");
+      const response = await apiFetch(forceRefresh ? "/api/settings?refresh=true" : "/api/settings");
       if (!response.ok) return;
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
@@ -208,33 +208,32 @@ export default function App() {
     }
   };
 
-  const handleRefreshData = () => {
+  const handleRefreshData = async (forceRefresh = true) => {
     if (token) {
-      fetchProfile(token);
-      fetchStats(token);
-      fetchNotifications(token);
-      fetchBanks(token);
+      // Refresh stats first (hits single-user RTDB node when forceRefresh=true and warms server cache),
+      // then load profile/notifications/banks in parallel without redundant RTDB user reads
+      await fetchStats(token, forceRefresh);
+      await Promise.all([
+        fetchProfile(token, false),
+        fetchNotifications(token),
+        fetchBanks(token, forceRefresh),
+        fetchGlobalSettings(forceRefresh),
+        ...(forceRefresh ? [refreshLiveActivity()] : [])
+      ]);
+    } else {
+      await fetchGlobalSettings(forceRefresh);
     }
-    fetchGlobalSettings();
   };
 
   useEffect(() => {
     if (token) {
-      handleRefreshData();
-      // Poll notifications and stats every 15s while tab is visible
-      const interval = setInterval(() => {
-        if (token && (typeof document === "undefined" || document.visibilityState !== "hidden")) {
-          fetchStats(token);
-          fetchNotifications(token);
-        }
-      }, 15000);
-      return () => clearInterval(interval);
+      handleRefreshData(false);
     } else {
-      fetchGlobalSettings();
+      fetchGlobalSettings(false);
     }
   }, [token]);
 
-  // Safely publish client online presence to RTDB when logged in
+  // Publish client online presence to RTDB once on login / visibility return (no polling intervals)
   useEffect(() => {
     const userId = user?.id;
     if (!rtdb || !userId) return;
@@ -278,15 +277,9 @@ export default function App() {
     }
 
     pushPresence(true);
-    const heartbeat = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState !== "hidden") {
-        pushPresence(true);
-      }
-    }, 45000);
 
     return () => {
       cancelled = true;
-      clearInterval(heartbeat);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibility);
       }
@@ -610,7 +603,8 @@ export default function App() {
                       settings={settings}
                       transactions={transactions}
                       onNavigate={(tab) => setCurrentTab(tab)}
-                      onRefresh={handleRefreshData}
+                      onRefresh={() => handleRefreshData(true)}
+                      refreshing={loadingStats}
                       unreadNotificationsCount={unreadCount}
                       onOpenNotifications={() => {
                         setShowNotifications(true);

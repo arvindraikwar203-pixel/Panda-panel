@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchApi, cn } from "../lib/utils";
-import { Check, X, Clock, Monitor, Search, User as UserIcon, Ban, Unlock, Wallet, Users } from "lucide-react";
+import { Check, X, Clock, Monitor, Search, User as UserIcon, Ban, Unlock, Wallet, Users, RefreshCw } from "lucide-react";
 import { format } from "date-fns";
 import { Navigate } from "react-router-dom";
 import { useAuth } from "../lib/AuthContext";
@@ -13,16 +13,17 @@ export default function Admin() {
   const [usersList, setUsersList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const loadTransactions = () => {
-    fetchApi("/api/admin/transactions")
+  const loadTransactions = (force = false) => {
+    setLoading(true);
+    fetchApi(force ? "/api/admin/transactions?refresh=true" : "/api/admin/transactions")
       .then((res) => setTransactions(Array.isArray(res) ? res.filter(Boolean) : []))
       .catch(() => {})
       .finally(() => setLoading(false));
   };
 
-  const loadUsers = () => {
+  const loadUsers = (force = false) => {
     setLoading(true);
-    fetchApi("/api/admin/users")
+    fetchApi(force ? "/api/admin/users?refresh=true" : "/api/admin/users")
       .then((res) => setUsersList(Array.isArray(res) ? res.filter(Boolean) : []))
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -31,12 +32,12 @@ export default function Admin() {
   useEffect(() => {
     if (user?.role === "admin") {
       if (activeTab === "transactions") {
-        loadTransactions();
+        loadTransactions(false);
       } else {
-        loadUsers();
+        loadUsers(false);
       }
     }
-  }, [user, activeTab]);
+  }, [user?.id, user?.role, activeTab]);
 
   if (user?.role !== "admin") {
     return <Navigate to="/dashboard" />;
@@ -65,14 +66,24 @@ export default function Admin() {
       {/* Header Area */}
       <div className="bg-gradient-to-br from-[#1a1014] to-black py-8 px-4 border-b border-white/5 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-48 h-48 bg-[#ff204e]/10 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none"></div>
-        <div className="flex items-center gap-3 mb-2 relative z-10">
-          <div className="w-10 h-10 rounded-xl bg-[#ff204e]/10 border border-[#ff204e]/30 flex items-center justify-center">
-            <Monitor className="w-5 h-5 text-[#ff204e]" />
+        <div className="flex items-center justify-between gap-3 mb-2 relative z-10">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#ff204e]/10 border border-[#ff204e]/30 flex items-center justify-center">
+              <Monitor className="w-5 h-5 text-[#ff204e]" />
+            </div>
+            <div>
+              <h1 className="text-xl font-black text-white tracking-widest uppercase">Admin Panel</h1>
+              <p className="text-[10px] font-bold text-gray-500 tracking-widest uppercase">System Management & Approvals</p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl font-black text-white tracking-widest uppercase">Admin Panel</h1>
-            <p className="text-[10px] font-bold text-gray-500 tracking-widest uppercase">System Management & Approvals</p>
-          </div>
+          <button
+            onClick={() => (activeTab === "transactions" ? loadTransactions(true) : loadUsers(true))}
+            disabled={loading}
+            className="px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-[10px] font-black uppercase tracking-wider text-white hover:border-[#ff204e]/40 flex items-center gap-1.5 transition disabled:opacity-60"
+          >
+            <RefreshCw className={cn("w-3.5 h-3.5 text-[#ff204e]", loading && "animate-spin")} />
+            <span>Refresh Data</span>
+          </button>
         </div>
       </div>
 
