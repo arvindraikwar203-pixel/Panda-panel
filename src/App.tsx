@@ -22,6 +22,7 @@ import BankManager from "./components/BankManager";
 import ReferralSystem from "./components/ReferralSystem";
 import SupportCenter from "./components/SupportCenter";
 import AdminPanel from "./components/AdminPanel";
+import LiveActivityTicker from "./components/LiveActivityTicker";
 import CryptoModule from "./components/CryptoModule";
 import { User, Transaction, Notification, SiteSettings, BankAccount } from "./types";
 import { useLiveActivity } from "./hooks/useLiveActivity";
@@ -156,8 +157,6 @@ export default function App() {
             walletBalance: data.walletBalance !== undefined ? safeNumber(data.walletBalance, prev.walletBalance) : prev.walletBalance,
             totalEarnings: data.totalEarnings !== undefined ? safeNumber(data.totalEarnings, prev.totalEarnings) : prev.totalEarnings,
             referralIncome: data.referralIncome !== undefined ? safeNumber(data.referralIncome, prev.referralIncome) : prev.referralIncome,
-            earnedCommission: data.earnedCommission !== undefined ? safeNumber(data.earnedCommission, prev.earnedCommission) : prev.earnedCommission,
-            liveTickerEnabled: data.liveTickerEnabled !== undefined ? Boolean(data.liveTickerEnabled) : prev.liveTickerEnabled,
             kycStatus: data.kycStatus || prev.kycStatus
           });
         });
@@ -392,9 +391,18 @@ export default function App() {
 
   const unreadCount = Array.isArray(notifications) ? notifications.filter(n => n && !n.read).length : 0;
 
-  const displayEarnedCommission = user
-    ? safeNumber(user.earnedCommission, 0) + safeNumber(user.referralIncome, 0)
-    : 0;
+  // 6% Deduction and Earned Commission Logic
+  const tickerDeposits = (activities || []).filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
+  const tickerWithdrawals = (activities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
+  const tickerVolume = tickerDeposits + tickerWithdrawals;
+  const tickerCommissionRaw = tickerVolume * 0.06;
+  const hasMinDeposit = (transactions || []).some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
+  const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
+  const pandaBalanceDisplay = hasMinDeposit ? ((tickerDeposits - tickerWithdrawals) - tickerCommissionRaw) : 0;
+
+  const baseBoardBalance = user ? (safeNumber(user.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0)) : 0;
+  const boardBalanceDeduction = baseBoardBalance * 0.06;
+  const displayEarnedCommission = user ? (safeNumber(user.referralIncome, 0) + tickerCommission + boardBalanceDeduction) : 0;
 
   const urlParams = new URLSearchParams(window.location.search);
   const showAdminGate = urlParams.get("mode") === "admin";
@@ -554,6 +562,13 @@ export default function App() {
                   adminAutoToggle={() => handleLoginSuccess("admin-1", { id: "admin-1", username: "admin", role: "admin" })}
                   showAdminGate={showAdminGate}
                 />
+                
+                {/* Global Live activity shown on auth for security showcase */}
+                {Boolean(settings?.liveActivityEnabled) && (
+                  <div className="mt-8">
+                    <LiveActivityTicker activities={activities} isLocked={tickerLocked} />
+                  </div>
+                )}
               </motion.div>
             ) : !user ? (
               /* Loading Profile */
@@ -597,20 +612,7 @@ export default function App() {
                       settings={settings}
                       transactions={transactions}
                       totalDeposit={totalDeposit}
-                      token={token}
                       onNavigate={(tab) => setCurrentTab(tab)}
-                      onTickerCredit={({ walletBalance, earnedCommission, liveTickerEnabled }) => {
-                        setUser(prev => {
-                          if (!prev) return prev;
-                          return normalizeClientUser({
-                            ...prev,
-                            walletBalance,
-                            balance: walletBalance,
-                            earnedCommission,
-                            ...(liveTickerEnabled !== undefined ? { liveTickerEnabled } : {})
-                          });
-                        });
-                      }}
                       unreadNotificationsCount={unreadCount}
                       onOpenNotifications={() => {
                         setShowNotifications(true);
@@ -622,6 +624,11 @@ export default function App() {
                       tickerActivities={activities}
                       tickerLocked={tickerLocked}
                     />
+
+                    {/* Global live feed ledger ticker */}
+                    {Boolean(settings?.liveActivityEnabled) && (
+                      <LiveActivityTicker activities={activities} isLocked={tickerLocked} />
+                    )}
                   </div>
                 )}
 
@@ -631,8 +638,8 @@ export default function App() {
                     onBack={() => setCurrentTab("dashboard")}
                     token={token}
                     onRefresh={handleRefreshData}
-                    tickerActivities={user.liveTickerEnabled ? activities : []}
-                    tickerLocked={false}
+                    tickerActivities={activities}
+                    tickerLocked={tickerLocked}
                   />
                 )}
 
@@ -870,7 +877,7 @@ export default function App() {
               }`}
             >
               <Landmark className="w-5 h-5" />
-              <span className="text-[10px] font-bold">Add Bank</span>
+              <span className="text-[10px] font-bold">Payees</span>
             </button>
 
             <button

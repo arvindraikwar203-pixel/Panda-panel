@@ -10,7 +10,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
   const navItems = [
     { name: "Home", href: "/dashboard", icon: Home },
-    { name: "Add Bank", href: "/bank-accounts", icon: Landmark },
+    { name: "Payees", href: "/bank-accounts", icon: Landmark },
     { name: "Referrals", href: "/dashboard", icon: Users },
     { name: "Control", href: "/admin", icon: Monitor, hide: user?.role !== "admin" },
     { name: "Profile", href: "/dashboard", icon: UserIcon },

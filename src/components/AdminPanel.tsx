@@ -155,6 +155,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
   const [editRatFundRate, setEditRatFundRate] = useState("");
   const [editUsdtWallet, setEditUsdtWallet] = useState("");
   const [editDepositEnabled, setEditDepositEnabled] = useState(true);
+  const [editLiveActivityEnabled, setEditLiveActivityEnabled] = useState(true);
   const [editAdminBanks, setEditAdminBanks] = useState<any[]>([]);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -239,6 +240,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
       setEditRatFundRate(String(data.ratFundRate || "0"));
       setEditUsdtWallet(data.usdtWalletAddress || "");
       setEditDepositEnabled(data.depositEnabled ?? true);
+      setEditLiveActivityEnabled(data.liveActivityEnabled ?? true);
       setEditAdminBanks(data.adminBanks || []);
     } catch (err) {
       console.error("Error loading settings", err);
@@ -354,29 +356,6 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
       }
     } catch (err) {
       console.error("Error toggling user bank status", err);
-    }
-  };
-
-  const handleToggleUserLiveTicker = async (userId: string, nextValue: boolean) => {
-    setActionLoadingId(`ticker-${userId}`);
-    setUsers(prev => prev.map(u => (u.id === userId ? { ...u, liveTickerEnabled: nextValue } : u)));
-    try {
-      const response = await apiFetch(`/api/admin/users/${userId}/live-ticker`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ liveTickerEnabled: nextValue })
-      });
-      if (!response.ok) {
-        fetchUsers(true);
-      }
-    } catch (err) {
-      console.error("Error toggling user live ticker", err);
-      fetchUsers(true);
-    } finally {
-      setActionLoadingId(null);
     }
   };
 
@@ -508,6 +487,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
           ratFundRate: fixedUsdtRate,
           usdtWalletAddress: editUsdtWallet.trim(),
           depositEnabled: editDepositEnabled,
+          liveActivityEnabled: editLiveActivityEnabled,
           adminBanks: syncBanks
         })
       });
@@ -1132,7 +1112,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                   {/* Bank Credentials Detail Card */}
                   {tx.bankDetails ? (
                     <div className="bg-[#05070D] border border-slate-800/60 rounded-2xl p-4 space-y-2 text-xs">
-                      <span className="text-[9px] font-black text-red-500 uppercase tracking-wider block">Recipient Bank Credentials</span>
+                      <span className="text-[9px] font-black text-red-500 uppercase tracking-wider block">Recipient Payee Bank Credentials</span>
                       <div className="grid grid-cols-2 gap-y-1.5 gap-x-4 text-[11px] font-bold text-slate-300">
                         <div>Bank: <strong className="text-slate-100">{tx.bankDetails.bankName || "UPI / Direct"}</strong></div>
                         <div>Holder: <strong className="text-slate-100">{tx.bankDetails.holderName || "N/A"}</strong></div>
@@ -1301,47 +1281,15 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                     <span className="font-black text-green-500 font-mono">₹{(Number((u as any).referralIncome) || 0).toLocaleString()}</span>
                   </div>
                   <div>
-                    <span className="text-[8px] text-slate-500 uppercase block font-black tracking-wider">Earned Commission</span>
-                    <span className="font-black text-green-400 font-mono text-xs">₹{(Number((u as any).earnedCommission) || 0).toLocaleString()}</span>
-                  </div>
-                  <div>
                     <span className="text-[8px] text-slate-500 uppercase block font-black tracking-wider">Total Txns</span>
                     <span className="font-black text-slate-200 font-mono">{(u as any).transactionCount || 0}</span>
                   </div>
                 </div>
 
-                {/* Per-User Live Ticker Switch */}
-                <div className="flex items-center justify-between bg-[#05070D] border border-slate-800/60 rounded-2xl px-4 py-3">
-                  <div>
-                    <div className="text-[10px] font-black text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
-                      <Activity className="w-3.5 h-3.5 text-red-500" />
-                      <span>Live Ticker</span>
-                    </div>
-                    <div className="text-[9px] text-slate-500 font-bold">
-                      {u.liveTickerEnabled ? "Active — streaming 5s ticks + 6% commission" : "Disabled for this user"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={actionLoadingId === `ticker-${u.id}`}
-                    onClick={() => u?.id && handleToggleUserLiveTicker(u.id, !Boolean(u.liveTickerEnabled))}
-                    aria-label={`Toggle Live Ticker for ${safeString(u?.username, "user")}`}
-                    className={`w-12 h-6 rounded-full transition-colors relative shrink-0 disabled:opacity-60 ${
-                      u.liveTickerEnabled ? "bg-green-500" : "bg-slate-800"
-                    }`}
-                  >
-                    <div
-                      className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${
-                        u.liveTickerEnabled ? "translate-x-6" : ""
-                      }`}
-                    />
-                  </button>
-                </div>
-
                 {/* Bank Accounts Section */}
                 {(u as any).bankAccounts && (u as any).bankAccounts.length > 0 && (
                   <div className="bg-[#05070D]/40 border border-slate-800/60 rounded-2xl p-3.5 space-y-2">
-                    <span className="text-[9px] font-black text-red-500 uppercase tracking-wider block">Linked Bank Accounts</span>
+                    <span className="text-[9px] font-black text-red-500 uppercase tracking-wider block">Linked Payee Channels</span>
                     <div className="space-y-2">
                       {(u as any).bankAccounts.map((bank: any) => (
                         <div key={bank.id} className="text-[10px] text-slate-400 border-l-2 border-red-500/30 pl-3 py-1 flex justify-between items-center">
@@ -1782,6 +1730,20 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                   className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
                 />
               </div>
+            </div>
+
+            <div className="flex items-center justify-between p-4 bg-[#05070D] border border-slate-800/60 rounded-2xl mt-2">
+              <div>
+                <div className="text-[10px] font-black text-slate-200 uppercase tracking-wider">Live Activity Status</div>
+                <div className="text-[9px] text-slate-500 font-bold">Show/Hide live ticker for users</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditLiveActivityEnabled(!editLiveActivityEnabled)}
+                className={`w-12 h-6 rounded-full transition-colors relative ${editLiveActivityEnabled ? "bg-green-500" : "bg-slate-800"}`}
+              >
+                <div className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${editLiveActivityEnabled ? "translate-x-6" : ""}`} />
+              </button>
             </div>
 
             <div className="flex gap-3 mt-2 text-[10px] font-black uppercase tracking-wider">

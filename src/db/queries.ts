@@ -286,7 +286,6 @@ function normalizeUser(u: any): any {
     if (u.referral_code !== undefined && u.referralCode === undefined) normalized.referralCode = u.referral_code;
     if (u.referred_by !== undefined && u.referredBy === undefined) normalized.referredBy = u.referred_by;
     if (u.is_online !== undefined && u.isOnline === undefined) normalized.isOnline = !!u.is_online;
-    if (u.live_ticker_enabled !== undefined && u.liveTickerEnabled === undefined) normalized.liveTickerEnabled = !!u.live_ticker_enabled;
     if (u.login_history !== undefined && u.loginHistory === undefined) normalized.loginHistory = u.login_history;
 
     if (typeof normalized.loginHistory === "string") {
@@ -298,7 +297,6 @@ function normalizeUser(u: any): any {
     normalized.totalEarnings = String(normalized.totalEarnings ?? "0");
     normalized.referralIncome = String(normalized.referralIncome ?? "0");
     normalized.earnedCommission = String(normalized.earnedCommission ?? "0");
-    normalized.liveTickerEnabled = Boolean(normalized.liveTickerEnabled);
 
     const createdAtDate = normalizeDateValue(normalized.createdAt);
     if (createdAtDate) normalized.createdAt = createdAtDate;
@@ -422,8 +420,7 @@ function mapBackupUser(u: any) {
         ip: u.ip || "",
         device: u.device || "",
         loginHistory: u.login_history || u.loginHistory || [],
-        isOnline: u.is_online !== undefined ? !!u.is_online : (u.isOnline !== undefined ? !!u.isOnline : false),
-        liveTickerEnabled: u.live_ticker_enabled !== undefined ? !!u.live_ticker_enabled : (u.liveTickerEnabled !== undefined ? !!u.liveTickerEnabled : false)
+        isOnline: u.is_online !== undefined ? !!u.is_online : (u.isOnline !== undefined ? !!u.isOnline : false)
     };
 }
 
@@ -774,7 +771,6 @@ async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false
         if (userData.kycStatus !== undefined) mapped.kycStatus = userData.kycStatus;
         if (userData.role !== undefined) mapped.role = userData.role;
         if (userData.isOnline !== undefined) mapped.isOnline = !!userData.isOnline;
-        if (userData.liveTickerEnabled !== undefined) mapped.liveTickerEnabled = !!userData.liveTickerEnabled;
         if (userData.lastActive !== undefined) {
             mapped.lastActive = normalizeDateValue(userData.lastActive) || new Date();
         }
@@ -813,7 +809,6 @@ async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false
             if (mapped.createdAt === undefined) mapped.createdAt = new Date();
             if (mapped.lastActive === undefined) mapped.lastActive = new Date();
             if (mapped.isOnline === undefined) mapped.isOnline = false;
-            if (mapped.liveTickerEnabled === undefined) mapped.liveTickerEnabled = false;
 
             await db.insert(sqUsers).values(mapped).onConflictDoUpdate({
                 target: sqUsers.id,
@@ -854,7 +849,6 @@ export async function createUser(user: any) {
     if (userData.createdAt === undefined) userData.createdAt = new Date();
     if (userData.lastActive === undefined) userData.lastActive = new Date();
     if (userData.isOnline === undefined) userData.isOnline = false;
-    if (userData.liveTickerEnabled === undefined) userData.liveTickerEnabled = false;
 
     await dualWriteUserToSQLite(id, userData, false);
     patchUserInCaches(id, userData);
@@ -977,59 +971,6 @@ export async function updateUserBalance(id: string, amount: number) {
     const updatedUser = { ...user, walletBalance: newBalance, balance: Number(newBalance) };
     patchUserInCaches(id, updatedUser);
     return normalizeUser(updatedUser);
-}
-
-export async function creditLiveTickerTick(id: string, amount: number) {
-    const user = (await getUserById(id)) || (await readSQLiteUserById(id));
-    if (!user) return null;
-
-    const safeAmt = Number(amount);
-    if (!Number.isFinite(safeAmt) || safeAmt <= 0) return null;
-
-    const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0")) || 0;
-    const currentCommission = parseFloat(String(user.earnedCommission ?? "0")) || 0;
-    const addedCommission = Number((safeAmt * 0.06).toFixed(2));
-    const newBalance = (currentBalance + safeAmt).toFixed(2);
-    const newCommission = (currentCommission + addedCommission).toFixed(2);
-
-    try {
-        await db
-            .update(sqUsers)
-            .set({ walletBalance: newBalance, earnedCommission: newCommission })
-            .where(eq(sqUsers.id, id));
-    } catch (sqErr) {
-        console.error("[SQLITE CREDIT LIVE TICKER ERROR]", sqErr);
-    }
-
-    if (rtdb) {
-        try {
-            await withRtdbTimeout(
-                update(ref(rtdb, `users/${id}`), {
-                    walletBalance: newBalance,
-                    balance: Number(newBalance),
-                    mainBalance: Number(newBalance),
-                    earnedCommission: newCommission
-                }),
-                "creditLiveTickerTick"
-            );
-        } catch (rtdbErr: any) {
-            console.warn("[RTDB WARNING] creditLiveTickerTick failed:", rtdbErr?.message || rtdbErr);
-        }
-    }
-
-    const updatedUser = {
-        ...user,
-        walletBalance: newBalance,
-        balance: Number(newBalance),
-        earnedCommission: newCommission
-    };
-    patchUserInCaches(id, updatedUser);
-    return {
-        user: normalizeUser(updatedUser),
-        addedCommission,
-        newBalance: Number(newBalance),
-        newCommission: Number(newCommission)
-    };
 }
 
 export async function getUsersByReferrer(referralCode: string) {

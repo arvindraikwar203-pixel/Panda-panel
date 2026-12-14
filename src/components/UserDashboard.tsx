@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { 
   Wallet, TrendingUp, Users, HelpCircle, Bell, ArrowDown, 
   ArrowUp, History, MessageSquare, Clipboard, ExternalLink, ShieldCheck, 
@@ -7,7 +7,6 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import LiveActivityTicker from "./LiveActivityTicker";
-import { apiFetch } from "../lib/api";
 import { Transaction, User, SiteSettings, BankAccount } from "../types";
 import { formatSafeTime, safeNumber, safeString } from "../lib/safeFormat";
 
@@ -16,9 +15,7 @@ interface UserDashboardProps {
   settings: SiteSettings;
   transactions: Transaction[];
   totalDeposit?: number;
-  token: string | null;
   onNavigate: (tab: "dashboard" | "deposit" | "withdraw" | "banks" | "referrals" | "support" | "profile" | "crypto") => void;
-  onTickerCredit?: (payload: { walletBalance: number; earnedCommission: number; liveTickerEnabled?: boolean }) => void;
   unreadNotificationsCount: number;
   onOpenNotifications: () => void;
   onKycSubmit: () => void;
@@ -33,9 +30,7 @@ export default function UserDashboard({
   settings, 
   transactions, 
   totalDeposit: propTotalDeposit,
-  token,
   onNavigate, 
-  onTickerCredit,
   unreadNotificationsCount, 
   onOpenNotifications,
   onKycSubmit,
@@ -45,11 +40,11 @@ export default function UserDashboard({
   tickerLocked
 }: UserDashboardProps) {
   const [copiedCode, setCopiedCode] = useState(false);
-  const [liveFeed, setLiveFeed] = useState<any[]>([]);
 
   const safeBanks = Array.isArray(banks) ? banks.filter(Boolean) : [];
   const safeTransactions = Array.isArray(transactions) ? transactions.filter(Boolean) : [];
-  const liveTicker = Boolean(user?.liveTickerEnabled);
+  const safeActivities = Array.isArray(tickerActivities) ? tickerActivities.filter(Boolean) : [];
+  const liveTicker = Boolean(settings?.liveActivityEnabled);
   const computedTotalDeposit = safeTransactions
     .filter((t) => t?.type === "deposit" && t?.status === "approved")
     .reduce((sum, t) => sum + safeNumber(t?.amount, 0), 0);
@@ -57,73 +52,25 @@ export default function UserDashboard({
   const showDepositBanner = !liveTicker && totalDeposit < 3000;
   const showLiveTickerSpot = liveTicker || showDepositBanner;
 
-  useEffect(() => {
-    if (!liveTicker || !token || !user?.id) {
-      return;
-    }
+  // Calculate Ticker Stats
+  const tickerDeposits = safeActivities.filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
+  const tickerWithdrawals = safeActivities.filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
+  const tickerVolume = tickerDeposits + tickerWithdrawals;
+  const tickerCommissionRaw = tickerVolume * 0.06;
+  const pandaBalanceDisplayRaw = (tickerDeposits - tickerWithdrawals) - tickerCommissionRaw;
 
-    let cancelled = false;
-    let inFlight = false;
+  // Gate the system behind 2000 deposit condition
+  const hasMinDeposit = safeTransactions.some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
+  const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
+  const pandaBalanceDisplay = hasMinDeposit ? pandaBalanceDisplayRaw : 0;
 
-    const runTick = async () => {
-      if (cancelled || inFlight) return;
-      inFlight = true;
-      try {
-        const tickId = `tick-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-        const response = await apiFetch("/api/live-ticker/tick", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${token}`
-          },
-          body: JSON.stringify({ tickId })
-        });
-        if (cancelled) return;
+  // 6% Commission Logic
+  const baseBoardBalance = safeNumber(user?.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0);
+  const boardBalanceDeduction = baseBoardBalance * 0.06;
+  const displayBoardBalance = Math.max(0, baseBoardBalance); // Keep 100% balance on the board
 
-        const contentType = response.headers.get("content-type");
-        if (!contentType || !contentType.includes("application/json")) return;
-        const data = await response.json();
-
-        if (response.status === 403 && data?.liveTickerEnabled === false) {
-          onTickerCredit?.({
-            walletBalance: safeNumber(user?.walletBalance, 0),
-            earnedCommission: safeNumber(user?.earnedCommission, 0),
-            liveTickerEnabled: false
-          });
-          return;
-        }
-
-        if (response.ok && data?.success) {
-          if (data.activity) {
-            setLiveFeed((prev) => [data.activity, ...prev].slice(0, 20));
-          }
-          if (typeof data.walletBalance === "number" || typeof data.earnedCommission === "number") {
-            onTickerCredit?.({
-              walletBalance: safeNumber(data.walletBalance, safeNumber(user?.walletBalance, 0)),
-              earnedCommission: safeNumber(data.earnedCommission, safeNumber(user?.earnedCommission, 0)),
-              liveTickerEnabled: true
-            });
-          }
-        }
-      } catch (err) {
-        console.error("Live ticker tick error", err);
-      } finally {
-        inFlight = false;
-      }
-    };
-
-    const intervalId = setInterval(runTick, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(intervalId);
-    };
-  }, [liveTicker, token, user?.id]);
-
-  const displayBoardBalance = Math.max(0, safeNumber(user?.walletBalance, 0));
-  const displayEarnedCommission = Math.max(
-    0,
-    safeNumber(user?.earnedCommission, 0) + safeNumber(user?.referralIncome, 0)
-  );
+  const baseCommission = safeNumber(user?.referralIncome, 0) + tickerCommission;
+  const displayEarnedCommission = Math.max(0, baseCommission + boardBalanceDeduction);
 
   const handleCopyReferral = () => {
     const code = safeString(user?.referralCode);
@@ -164,8 +111,8 @@ export default function UserDashboard({
           </div>
 
           <div className="mt-4">
-            <span className="text-5xl font-black text-rose-950 tracking-tighter tabular-nums">
-              ₹{displayBoardBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+            <span className="text-5xl font-black text-rose-950 tracking-tighter">
+              ₹{displayBoardBalance.toLocaleString(undefined, { maximumFractionDigits: 0 })}
             </span>
           </div>
 
@@ -201,8 +148,8 @@ export default function UserDashboard({
             <span className="text-[9px] font-black text-slate-500 uppercase tracking-tighter">
               EARNED COMMISSION
             </span>
-            <span className="text-2xl font-black text-red-500 mt-2 tabular-nums">
-              ₹{displayEarnedCommission.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+            <span className="text-2xl font-black text-red-500 mt-2">
+              ₹{displayEarnedCommission.toLocaleString(undefined, { maximumFractionDigits: 0 })}
             </span>
           </div>
 
@@ -226,7 +173,7 @@ export default function UserDashboard({
         {/* Live Activity / Conditional Deposit Banner Spot */}
         {liveTicker ? (
           <div className="space-y-3">
-            <LiveActivityTicker activities={liveFeed} isLocked={false} keepVisibleWhenEmpty />
+            <LiveActivityTicker activities={tickerActivities} isLocked={tickerLocked} />
           </div>
         ) : showDepositBanner ? (
           <div className="space-y-3">
