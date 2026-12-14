@@ -202,6 +202,7 @@ export function normalizeClientUser(raw: any): User | null {
     walletBalance: safeNumber(raw.walletBalance, 0),
     totalEarnings: safeNumber(raw.totalEarnings, 0),
     referralIncome: safeNumber(raw.referralIncome, 0),
+    earnedCommission: safeNumber(raw.earnedCommission, 0),
     kycStatus,
     role: raw.role === "admin" ? "admin" : "user",
     createdAt: safeString(raw.createdAt, new Date().toISOString()),
@@ -211,5 +212,6 @@ export function normalizeClientUser(raw: any): User | null {
     device: safeString(raw.device, ""),
     loginHistory: history,
     isOnline: Boolean(raw.isOnline),
+    liveTickerEnabled: Boolean(raw.liveTickerEnabled),
   };
 }

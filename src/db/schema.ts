@@ -22,6 +22,7 @@ export const users = sqliteTable("users", {
   device: text("device"),
   loginHistory: text("login_history", { mode: "json" }).$type<Array<{ timestamp: string; ip?: string; device?: string; action?: string }>>().default([] as any),
   isOnline: integer("is_online", { mode: "boolean" }).notNull().default(false),
+  liveTickerEnabled: integer("live_ticker_enabled", { mode: "boolean" }).notNull().default(false),
 }, (table) => ({
   usernameIdx: index("username_idx").on(table.username),
   mobileIdx: index("mobile_idx").on(table.mobile),

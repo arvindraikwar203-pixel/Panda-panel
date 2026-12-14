@@ -9,16 +9,19 @@ interface LiveActivity {
   username: string;
   type: "deposit" | "withdrawal";
   amount: number;
+  commission?: number;
   status: string;
+  timestamp?: string;
   timeAgo: string;
 }
 
 interface LiveActivityTickerProps {
   activities?: LiveActivity[];
   isLocked?: boolean;
+  keepVisibleWhenEmpty?: boolean;
 }
 
-export default function LiveActivityTicker({ activities: propsActivities, isLocked: propsIsLocked }: LiveActivityTickerProps) {
+export default function LiveActivityTicker({ activities: propsActivities, isLocked: propsIsLocked, keepVisibleWhenEmpty = false }: LiveActivityTickerProps) {
   const [internalActivities, setInternalActivities] = useState<LiveActivity[]>([]);
   const [isLocked, setIsLocked] = useState(true);
 
@@ -55,7 +58,7 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
   const activities = Array.isArray(rawActivities) ? rawActivities.filter(Boolean) : [];
   const locked = propsIsLocked !== undefined ? propsIsLocked : isLocked;
 
-  if (!activities.length && !locked) return null;
+  if (!activities.length && !locked && !keepVisibleWhenEmpty) return null;
 
   return (
     <div className="space-y-3">
@@ -89,7 +92,11 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
           <div className="divide-y divide-slate-800/50 max-h-[240px] min-h-[180px] overflow-y-auto custom-scrollbar">
             <AnimatePresence mode="popLayout">
               {activities.length === 0 ? (
-                <p className="text-xs text-slate-500 text-center py-8 font-bold">No recent live activity.</p>
+                <div className="flex flex-col items-center justify-center text-center min-h-[180px] px-4 space-y-1.5">
+                  <Activity className="w-4 h-4 text-red-500 animate-pulse" />
+                  <p className="text-[10px] text-slate-300 font-black uppercase tracking-wider">Live Stream Active</p>
+                  <p className="text-[9px] text-slate-500 font-bold">Incoming transactions appear every 5s...</p>
+                </div>
               ) : (
                 activities.map((activity, idx) => {
                   const isDeposit = activity?.type === "deposit";
@@ -123,7 +130,7 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
                             {safeString(activity?.username, "Member")}
                           </div>
                           <div className="text-[9px] text-slate-500 font-bold uppercase tracking-tighter">
-                            {safeType} · <span className="text-green-400">Verified</span>
+                            {safeType} · <span className="text-green-400">{safeString(activity?.status, "Verified")}</span>
                           </div>
                         </div>
                       </div>

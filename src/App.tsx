@@ -22,7 +22,6 @@ import BankManager from "./components/BankManager";
 import ReferralSystem from "./components/ReferralSystem";
 import SupportCenter from "./components/SupportCenter";
 import AdminPanel from "./components/AdminPanel";
-import LiveActivityTicker from "./components/LiveActivityTicker";
 import CryptoModule from "./components/CryptoModule";
 import { User, Transaction, Notification, SiteSettings, BankAccount } from "./types";
 import { useLiveActivity } from "./hooks/useLiveActivity";
@@ -55,6 +54,7 @@ export default function App() {
   const { activities, isLocked: tickerLocked, refresh: refreshLiveActivity } = useLiveActivity();
   const [user, setUser] = useState<User | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [totalDeposit, setTotalDeposit] = useState<number>(0);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
@@ -62,7 +62,6 @@ export default function App() {
   // Tab control
   const [currentTab, setCurrentTab] = useState<"dashboard" | "deposit" | "withdraw" | "banks" | "referrals" | "support" | "profile" | "crypto">("dashboard");
   const [showNotifications, setShowNotifications] = useState(false);
-  const [loadingStats, setLoadingStats] = useState(false);
 
   // Profile forms
   const [kycLoading, setKycLoading] = useState(false);
@@ -133,7 +132,6 @@ export default function App() {
 
   const fetchStats = async (authToken: string, forceRefresh = false) => {
     try {
-      setLoadingStats(true);
       const response = await apiFetch(forceRefresh ? "/api/dashboard-stats?refresh=true" : "/api/dashboard-stats", {
         headers: { "Authorization": `Bearer ${authToken}` }
       });
@@ -141,7 +139,16 @@ export default function App() {
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
       if (response.ok && data && typeof data === "object") {
-        setTransactions(Array.isArray(data.transactions) ? data.transactions.filter(Boolean) : []);
+        const nextTransactions = Array.isArray(data.transactions) ? data.transactions.filter(Boolean) : [];
+        setTransactions(nextTransactions);
+        if (typeof data.totalDeposit === "number") {
+          setTotalDeposit(safeNumber(data.totalDeposit, 0));
+        } else {
+          const fallbackTotal = nextTransactions
+            .filter((t: any) => t?.type === "deposit" && t?.status === "approved")
+            .reduce((sum: number, t: any) => sum + safeNumber(t?.amount, 0), 0);
+          setTotalDeposit(fallbackTotal);
+        }
         setUser(prev => {
           if (!prev) return null;
           return normalizeClientUser({
@@ -149,14 +156,14 @@ export default function App() {
             walletBalance: data.walletBalance !== undefined ? safeNumber(data.walletBalance, prev.walletBalance) : prev.walletBalance,
             totalEarnings: data.totalEarnings !== undefined ? safeNumber(data.totalEarnings, prev.totalEarnings) : prev.totalEarnings,
             referralIncome: data.referralIncome !== undefined ? safeNumber(data.referralIncome, prev.referralIncome) : prev.referralIncome,
+            earnedCommission: data.earnedCommission !== undefined ? safeNumber(data.earnedCommission, prev.earnedCommission) : prev.earnedCommission,
+            liveTickerEnabled: data.liveTickerEnabled !== undefined ? Boolean(data.liveTickerEnabled) : prev.liveTickerEnabled,
             kycStatus: data.kycStatus || prev.kycStatus
           });
         });
       }
     } catch (err) {
       console.error("Error loading statistics", err);
-    } finally {
-      setLoadingStats(false);
     }
   };
 
@@ -297,6 +304,7 @@ export default function App() {
     setToken(null);
     setUser(null);
     setTransactions([]);
+    setTotalDeposit(0);
     setNotifications([]);
     setCurrentTab("dashboard");
   };
@@ -384,18 +392,9 @@ export default function App() {
 
   const unreadCount = Array.isArray(notifications) ? notifications.filter(n => n && !n.read).length : 0;
 
-  // 6% Deduction and Earned Commission Logic
-  const tickerDeposits = (activities || []).filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
-  const tickerWithdrawals = (activities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
-  const tickerVolume = tickerDeposits + tickerWithdrawals;
-  const tickerCommissionRaw = tickerVolume * 0.06;
-  const hasMinDeposit = (transactions || []).some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
-  const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
-  const pandaBalanceDisplay = hasMinDeposit ? ((tickerDeposits - tickerWithdrawals) - tickerCommissionRaw) : 0;
-
-  const baseBoardBalance = user ? (safeNumber(user.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0)) : 0;
-  const boardBalanceDeduction = baseBoardBalance * 0.06;
-  const displayEarnedCommission = user ? (safeNumber(user.referralIncome, 0) + tickerCommission + boardBalanceDeduction) : 0;
+  const displayEarnedCommission = user
+    ? safeNumber(user.earnedCommission, 0) + safeNumber(user.referralIncome, 0)
+    : 0;
 
   const urlParams = new URLSearchParams(window.location.search);
   const showAdminGate = urlParams.get("mode") === "admin";
@@ -555,11 +554,6 @@ export default function App() {
                   adminAutoToggle={() => handleLoginSuccess("admin-1", { id: "admin-1", username: "admin", role: "admin" })}
                   showAdminGate={showAdminGate}
                 />
-                
-                {/* Global Live activity shown on auth for security showcase */}
-                <div className="mt-8">
-                  <LiveActivityTicker activities={activities} isLocked={tickerLocked} />
-                </div>
               </motion.div>
             ) : !user ? (
               /* Loading Profile */
@@ -602,9 +596,21 @@ export default function App() {
                       user={user}
                       settings={settings}
                       transactions={transactions}
+                      totalDeposit={totalDeposit}
+                      token={token}
                       onNavigate={(tab) => setCurrentTab(tab)}
-                      onRefresh={() => handleRefreshData(true)}
-                      refreshing={loadingStats}
+                      onTickerCredit={({ walletBalance, earnedCommission, liveTickerEnabled }) => {
+                        setUser(prev => {
+                          if (!prev) return prev;
+                          return normalizeClientUser({
+                            ...prev,
+                            walletBalance,
+                            balance: walletBalance,
+                            earnedCommission,
+                            ...(liveTickerEnabled !== undefined ? { liveTickerEnabled } : {})
+                          });
+                        });
+                      }}
                       unreadNotificationsCount={unreadCount}
                       onOpenNotifications={() => {
                         setShowNotifications(true);
@@ -616,9 +622,6 @@ export default function App() {
                       tickerActivities={activities}
                       tickerLocked={tickerLocked}
                     />
-
-                    {/* Global live feed ledger ticker */}
-                    <LiveActivityTicker activities={activities} isLocked={tickerLocked} />
                   </div>
                 )}
 
@@ -628,8 +631,8 @@ export default function App() {
                     onBack={() => setCurrentTab("dashboard")}
                     token={token}
                     onRefresh={handleRefreshData}
-                    tickerActivities={activities}
-                    tickerLocked={tickerLocked}
+                    tickerActivities={user.liveTickerEnabled ? activities : []}
+                    tickerLocked={false}
                   />
                 )}
 
@@ -867,7 +870,7 @@ export default function App() {
               }`}
             >
               <Landmark className="w-5 h-5" />
-              <span className="text-[10px] font-bold">Payees</span>
+              <span className="text-[10px] font-bold">Add Bank</span>
             </button>
 
             <button

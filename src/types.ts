@@ -24,6 +24,7 @@ export interface User {
     action?: string;
   }>;
   isOnline?: boolean;
+  liveTickerEnabled?: boolean;
   passwordHash?: string;
 }
 

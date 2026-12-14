@@ -45,6 +45,7 @@ interface User {
     action?: string;
   }>;
   isOnline: boolean;
+  liveTickerEnabled?: boolean;
 }
 
 interface Transaction {
@@ -253,6 +254,7 @@ function mapUser(u: any): User {
     totalEarnings: parseFloat(String(u.totalEarnings || "0")),
     referralIncome: parseFloat(String(u.referralIncome || "0")),
     earnedCommission: parseFloat(String(u.earnedCommission || "0")),
+    liveTickerEnabled: Boolean(u.liveTickerEnabled),
     createdAt: safeIso(u.createdAt),
     lastActive: safeIso(u.lastActive),
     lastLogin: safeIsoOptional(u.lastLogin),
@@ -1000,11 +1002,17 @@ async function startServer() {
     if (!user) return res.status(401).json({ error: "Unauthorized" });
 
     const txs = await queries.getTransactions(user.id, forceRefresh);
+    const totalDeposit = txs
+      .filter((t: any) => t && t.type === "deposit" && t.status === "approved")
+      .reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0);
     
     res.json({
       walletBalance: user.walletBalance,
       totalEarnings: user.totalEarnings,
       referralIncome: user.referralIncome,
+      earnedCommission: user.earnedCommission || 0,
+      liveTickerEnabled: Boolean(user.liveTickerEnabled),
+      totalDeposit,
       kycStatus: user.kycStatus,
       transactions: txs.slice(0, 10).map(mapTransaction)
     });
@@ -1052,6 +1060,81 @@ async function startServer() {
     res.json({
       isLocked,
       activities: [...simulatedTransactions, ...realApproved].slice(0, 15)
+    });
+  }));
+
+  // Per-user Live Ticker 5-second simulation & atomic balance + 6% commission credit
+  const liveTickCooldownByUser = new Map<string, number>();
+  const processedLiveTickIds = new Set<string>();
+
+  app.post("/api/live-ticker/tick", catchAsync(async (req, res) => {
+    const user = await getSessionUser(req);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+
+    if (!user.liveTickerEnabled) {
+      return res.status(403).json({
+        error: "Live ticker is disabled for this account",
+        liveTickerEnabled: false
+      });
+    }
+
+    const tickId = typeof req.body?.tickId === "string" ? req.body.tickId.trim() : "";
+    if (tickId && processedLiveTickIds.has(tickId)) {
+      return res.status(409).json({ error: "Duplicate tick ignored" });
+    }
+
+    const now = Date.now();
+    const lastTickAt = liveTickCooldownByUser.get(user.id) || 0;
+    if (now - lastTickAt < 4200) {
+      return res.status(429).json({ error: "Tick cooldown active" });
+    }
+
+    liveTickCooldownByUser.set(user.id, now);
+    if (tickId) {
+      processedLiveTickIds.add(tickId);
+      if (processedLiveTickIds.size > 5000) {
+        const firstKey = processedLiveTickIds.values().next().value;
+        if (firstKey) processedLiveTickIds.delete(firstKey);
+      }
+    }
+
+    const amount = (Math.floor(Math.random() * 91) + 10) * 50; // ₹500 to ₹5,000
+    const prefixes = ["rahu", "amit", "vikr", "sanj", "neha", "deep", "rohi", "priy", "arun", "kiran"];
+    const upiHandles = ["@okaxis", "@ybl", "@paytm", "@okicici", "@oksbi", "@ibl"];
+    const bankNames = ["SBI", "HDFC", "ICICI", "KOTAK", "AXIS"];
+    const useUpi = Math.random() >= 0.4;
+    const maskedAccount = useUpi
+      ? `${prefixes[Math.floor(Math.random() * prefixes.length)]}***${upiHandles[Math.floor(Math.random() * upiHandles.length)]}`
+      : `XXXX${Math.floor(1000 + Math.random() * 9000)} · ${bankNames[Math.floor(Math.random() * bankNames.length)]}`;
+
+    const result = await queries.creditLiveTickerTick(user.id, amount);
+    if (!result) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    const nowDate = new Date(now);
+    const timeStr = nowDate.toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false
+    });
+
+    res.json({
+      success: true,
+      activity: {
+        id: tickId || `tick-${now}-${Math.random().toString(36).substring(2, 7)}`,
+        username: maskedAccount,
+        type: "deposit",
+        amount,
+        commission: result.addedCommission,
+        status: "Credited",
+        timestamp: nowDate.toISOString(),
+        timeAgo: timeStr
+      },
+      walletBalance: result.newBalance,
+      mainBalance: result.newBalance,
+      earnedCommission: result.newCommission
     });
   }));
 
@@ -1119,7 +1202,7 @@ async function startServer() {
 
     // ONLY the admin can activate or deactivate bank channels
     if (sessionUser.role !== "admin") {
-      return res.status(403).json({ error: "Only admins are allowed to activate or deactivate payee channels." });
+      return res.status(403).json({ error: "Only admins are allowed to activate or deactivate bank channels." });
     }
 
     await queries.saveBankAccount({
@@ -1132,7 +1215,7 @@ async function startServer() {
 
   // Bank Accounts API: Delete
   app.delete("/api/banks/:id", catchAsync(async (req, res) => {
-    return res.status(400).json({ error: "Linked payee bank channels are permanent and cannot be deleted or unlinked." });
+    return res.status(400).json({ error: "Linked bank channels are permanent and cannot be deleted or unlinked." });
   }));
 
   // Deposits API: Submit payment confirmation (UTR)
@@ -1827,6 +1910,31 @@ async function startServer() {
     });
 
     res.json({ success: true, user });
+  }));
+
+  // Admin: Toggle per-user Live Ticker
+  app.post("/api/admin/users/:id/live-ticker", verifyAdmin, catchAsync(async (req, res) => {
+    const { id } = req.params;
+    const { liveTickerEnabled } = req.body;
+    if (typeof liveTickerEnabled !== "boolean") {
+      return res.status(400).json({ error: "liveTickerEnabled boolean is required" });
+    }
+
+    const user = await queries.getUserById(id);
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    const updated = await queries.updateUser(id, {
+      liveTickerEnabled: Boolean(liveTickerEnabled)
+    });
+
+    await logActivity(
+      id,
+      "LIVE_TICKER_TOGGLE",
+      `Admin turned ${liveTickerEnabled ? "ON" : "OFF"} Live Ticker for ${user.username}`,
+      { liveTickerEnabled: Boolean(liveTickerEnabled), adminId: (req as any).user?.id || "admin" }
+    );
+
+    res.json({ success: true, user: mapUser(updated) });
   }));
 
   // Admin API: Manual Credit User Balance
