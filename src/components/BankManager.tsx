@@ -6,9 +6,10 @@ import { BankAccount } from "../types";
 interface BankManagerProps {
   onBack: () => void;
   token: string;
+  onBanksChanged?: () => void;
 }
 
-export default function BankManager({ onBack, token }: BankManagerProps) {
+export default function BankManager({ onBack, token, onBanksChanged }: BankManagerProps) {
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [type, setType] = useState<"bank" | "upi">("bank");
   const [holderName, setHolderName] = useState("");
@@ -105,6 +106,7 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
       setCvv("");
       setUpiPin("");
       fetchBanks();
+      onBanksChanged?.();
     } catch (err: any) {
       setError(err.message);
     } finally {

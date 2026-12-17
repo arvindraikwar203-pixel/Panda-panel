@@ -9,7 +9,9 @@ import {
     remove,
     get,
     query as rtdbQuery,
-    limitToLast
+    limitToLast,
+    goOffline,
+    goOnline
 } from "firebase/database";
 import fs from "fs";
 import path from "path";
@@ -75,7 +77,9 @@ try {
         };
         const app = getApps().length === 0 ? initializeApp(appConfig) : getApp();
         rtdb = getDatabase(app, databaseURL);
-        console.log(`[FIREBASE] Connected RTDB: ${databaseURL} (project: ${config.projectId})`);
+        // Keep SDK offline until the lightweight startup probe confirms RTDB is active
+        try { goOffline(rtdb); } catch {}
+        console.log(`[FIREBASE] Configured RTDB: ${databaseURL} (project: ${config.projectId})`);
     } else {
         throw new Error("firebase-applet-config.json not found!");
     }
@@ -93,7 +97,15 @@ const TICKETS_CACHE_TTL_MS = 15_000;
 const SETTINGS_CACHE_TTL_MS = 60_000;
 const PRESENCE_CACHE_TTL_MS = 30_000;
 const RECENT_PUBLIC_TXS_CACHE_TTL_MS = 60_000;
-const RTDB_TIMEOUT_MS = 5000;
+const RTDB_TIMEOUT_MS = 2500;
+const RTDB_COOLDOWN_MS = 60_000;
+
+let rtdbUnavailableUntil = 0;
+let rtdbLastReason: string | null = null;
+let rtdbProbeInFlight = false;
+let rtdbOffline = true;
+let rtdbInitialProbeDone = false;
+let rtdbLoggedOffline = false;
 
 let usersListCache: { data: any[]; expiresAt: number } | null = null;
 const userByIdCache = new Map<string, { data: any; expiresAt: number }>();
@@ -113,6 +125,8 @@ let txsInFlightPromise: Promise<any[]> | null = null;
 let ticketsInFlightPromise: Promise<any[]> | null = null;
 let settingsInFlightPromise: Promise<any> | null = null;
 let presenceInFlightPromise: Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> | null = null;
+let lastVerifiedDailyResetDate: string | null = null;
+let dailyResetInFlightPromise: Promise<boolean> | null = null;
 
 function patchUserInCaches(userId: string, updatedUser: any) {
     if (!userId || !updatedUser) return;
@@ -172,15 +186,176 @@ function invalidateTicketCache(userId?: string) {
     }
 }
 
+function clearAllCaches() {
+    usersListCache = null;
+    userByIdCache.clear();
+    bankAccountsCache.clear();
+    transactionsListCache = null;
+    userTransactionsCache.clear();
+    recentApprovedTxsCache = null;
+    ticketsListCache = null;
+    userTicketsCache.clear();
+    siteSettingsCache = null;
+    presenceMapCache = null;
+    lastVerifiedDailyResetDate = null;
+}
+
+function setRtdbOfflineState(reason: string, cooldownMs: number) {
+    const wasOnline = rtdbInitialProbeDone && !rtdbOffline;
+    rtdbOffline = true;
+    rtdbLastReason = reason;
+    rtdbUnavailableUntil = Date.now() + cooldownMs;
+    if (rtdb) {
+        try { goOffline(rtdb); } catch {}
+    }
+    if (!rtdbLoggedOffline || wasOnline) {
+        rtdbLoggedOffline = true;
+        console.log(`[RTDB] ${reason} Using local SQLite database until Firebase Realtime Database is reachable again.`);
+    }
+}
+
+function isRtdbUnavailableError(err: any): boolean {
+    if (!err) return false;
+    if (err.isRtdbUnavailable) return true;
+    const lower = String(err?.message || err || "").toLowerCase();
+    return (
+        lower.includes("rtdb cooldown") ||
+        lower.includes("deactivated") ||
+        lower.includes("rtdb timeout") ||
+        lower.includes("client is offline")
+    );
+}
+
+function warnRtdb(message: string, err?: any) {
+    if (rtdbOffline || isRtdbUnavailableError(err)) return;
+    console.warn(message, err?.message || err || "");
+}
+
+function probeRtdbStatusAsync() {
+    if (rtdbProbeInFlight || !rtdb || !resolvedDatabaseURL || typeof fetch !== "function") return;
+    rtdbProbeInFlight = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    fetch(`${resolvedDatabaseURL.replace(/\/$/, "")}/settings/admin.json?shallow=true`, {
+        signal: controller.signal
+    })
+        .then(async (res) => {
+            // 200 OK or 401/403 (auth/rules required) both confirm the RTDB instance itself is active
+            if (res.ok || res.status === 401 || res.status === 403) {
+                const wasOfflineAfterStart = rtdbInitialProbeDone && rtdbOffline;
+                rtdbOffline = false;
+                rtdbUnavailableUntil = 0;
+                rtdbLastReason = null;
+                rtdbLoggedOffline = false;
+                rtdbInitialProbeDone = true;
+                if (rtdb) {
+                    try { goOnline(rtdb); } catch {}
+                }
+                if (wasOfflineAfterStart) {
+                    clearAllCaches();
+                    console.log("[RTDB] Firebase Realtime Database is back online; resuming cloud sync.");
+                }
+                return;
+            }
+            const body = await res.json().catch(() => null);
+            const msg = typeof body?.error === "string" ? body.error : `HTTP ${res.status}`;
+            const lower = msg.toLowerCase();
+            rtdbInitialProbeDone = true;
+            if (lower.includes("deactivated") || lower.includes("disabled") || res.status === 423) {
+                setRtdbOfflineState(
+                    "Firebase Realtime Database instance is currently deactivated.",
+                    RTDB_COOLDOWN_MS * 2
+                );
+            } else {
+                setRtdbOfflineState(
+                    `Firebase Realtime Database is temporarily unavailable (${msg}).`,
+                    RTDB_COOLDOWN_MS
+                );
+            }
+        })
+        .catch(() => {
+            rtdbInitialProbeDone = true;
+            setRtdbOfflineState(
+                "Firebase Realtime Database is temporarily unreachable.",
+                RTDB_COOLDOWN_MS
+            );
+        })
+        .finally(() => {
+            clearTimeout(timer);
+            rtdbProbeInFlight = false;
+        });
+}
+
+export function isRtdbCurrentlyAvailable(): boolean {
+    if (!rtdb) return false;
+    if (Date.now() < rtdbUnavailableUntil) return false;
+    if (rtdbOffline) {
+        if (!rtdbProbeInFlight) probeRtdbStatusAsync();
+        return false;
+    }
+    return true;
+}
+
+export function getRtdbStatus(): { available: boolean; reason: string | null } {
+    if (!rtdb) {
+        return { available: false, reason: "Firebase Realtime Database is not configured." };
+    }
+    if (!rtdbInitialProbeDone) {
+        if (!rtdbProbeInFlight) probeRtdbStatusAsync();
+        return { available: false, reason: "Checking Firebase Realtime Database status." };
+    }
+    const available = !rtdbOffline && Date.now() >= rtdbUnavailableUntil;
+    if (!available && Date.now() >= rtdbUnavailableUntil && !rtdbProbeInFlight) {
+        probeRtdbStatusAsync();
+    }
+    return {
+        available,
+        reason: available ? null : (rtdbLastReason || "Firebase Realtime Database is temporarily unreachable.")
+    };
+}
+
+if (rtdb) {
+    probeRtdbStatusAsync();
+}
+
 async function withRtdbTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+    if (rtdbOffline || Date.now() < rtdbUnavailableUntil) {
+        promise.catch(() => {});
+        const err: any = new Error(`RTDB cooldown (${label}): ${rtdbLastReason || "temporarily unreachable"}`);
+        err.isRtdbUnavailable = true;
+        throw err;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        return await Promise.race([
+        const result = await Promise.race([
             promise,
             new Promise<T>((_, reject) => {
-                timer = setTimeout(() => reject(new Error(`RTDB timeout (${label})`)), RTDB_TIMEOUT_MS);
+                timer = setTimeout(() => {
+                    const timeoutErr: any = new Error(`RTDB timeout (${label})`);
+                    timeoutErr.isRtdbUnavailable = true;
+                    reject(timeoutErr);
+                }, RTDB_TIMEOUT_MS);
             })
         ]);
+        rtdbOffline = false;
+        rtdbUnavailableUntil = 0;
+        rtdbLastReason = null;
+        return result;
+    } catch (err: any) {
+        promise.catch(() => {});
+        const msg = String(err?.message || err || "");
+        const lower = msg.toLowerCase();
+        if (lower.includes("timeout") || lower.includes("deactivated") || lower.includes("network") || lower.includes("client is offline")) {
+            err.isRtdbUnavailable = true;
+            const reason = lower.includes("deactivated")
+                ? "Firebase Realtime Database instance is currently deactivated."
+                : "Firebase Realtime Database timed out.";
+            setRtdbOfflineState(reason, lower.includes("deactivated") ? RTDB_COOLDOWN_MS * 2 : RTDB_COOLDOWN_MS);
+            if (!lower.includes("deactivated")) {
+                probeRtdbStatusAsync();
+            }
+        }
+        throw err;
     } finally {
         if (timer) clearTimeout(timer);
     }
@@ -286,6 +461,9 @@ function normalizeUser(u: any): any {
     if (u.referral_code !== undefined && u.referralCode === undefined) normalized.referralCode = u.referral_code;
     if (u.referred_by !== undefined && u.referredBy === undefined) normalized.referredBy = u.referred_by;
     if (u.is_online !== undefined && u.isOnline === undefined) normalized.isOnline = !!u.is_online;
+    if (u.live_ticker_enabled !== undefined && u.liveTickerEnabled === undefined) normalized.liveTickerEnabled = !!u.live_ticker_enabled;
+    if (u.live_ticker_volume !== undefined && u.liveTickerVolume === undefined) normalized.liveTickerVolume = u.live_ticker_volume;
+    if (u.live_ticker_feed !== undefined && u.liveTickerFeed === undefined) normalized.liveTickerFeed = u.live_ticker_feed;
     if (u.login_history !== undefined && u.loginHistory === undefined) normalized.loginHistory = u.login_history;
 
     if (typeof normalized.loginHistory === "string") {
@@ -293,10 +471,22 @@ function normalizeUser(u: any): any {
     }
     if (!Array.isArray(normalized.loginHistory)) normalized.loginHistory = [];
 
+    if (typeof normalized.liveTickerFeed === "string") {
+        try { normalized.liveTickerFeed = JSON.parse(normalized.liveTickerFeed); } catch { normalized.liveTickerFeed = []; }
+    }
+    if (!Array.isArray(normalized.liveTickerFeed)) {
+        normalized.liveTickerFeed = normalized.liveTickerFeed && typeof normalized.liveTickerFeed === "object"
+            ? Object.values(normalized.liveTickerFeed).filter(Boolean)
+            : [];
+    }
+    normalized.liveTickerFeed = normalized.liveTickerFeed.slice(0, 20);
+
     normalized.walletBalance = String(normalized.walletBalance ?? "0");
     normalized.totalEarnings = String(normalized.totalEarnings ?? "0");
     normalized.referralIncome = String(normalized.referralIncome ?? "0");
     normalized.earnedCommission = String(normalized.earnedCommission ?? "0");
+    normalized.liveTickerEnabled = Boolean(normalized.liveTickerEnabled);
+    normalized.liveTickerVolume = String(normalized.liveTickerVolume ?? "0");
 
     const createdAtDate = normalizeDateValue(normalized.createdAt);
     if (createdAtDate) normalized.createdAt = createdAtDate;
@@ -390,6 +580,7 @@ function normalizeSiteSettings(raw: any): any {
     if (raw.stock_fund_rate !== undefined && s.stockFundRate === undefined) s.stockFundRate = raw.stock_fund_rate;
     if (raw.rat_fund_rate !== undefined && s.ratFundRate === undefined) s.ratFundRate = raw.rat_fund_rate;
     if (raw.usdt_wallet_address !== undefined && s.usdtWalletAddress === undefined) s.usdtWalletAddress = raw.usdt_wallet_address;
+    if (raw.last_daily_reset_date !== undefined && s.lastDailyResetDate === undefined) s.lastDailyResetDate = raw.last_daily_reset_date;
 
     s.depositEnabled = s.depositEnabled !== undefined ? !!s.depositEnabled : true;
     s.liveActivityEnabled = s.liveActivityEnabled !== undefined ? !!s.liveActivityEnabled : true;
@@ -588,7 +779,7 @@ export async function getUsers(forceRefresh = false) {
     }
 
     const runner = (async () => {
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 const snapshot = await withRtdbTimeout(get(ref(rtdb, "users")), "getUsers");
                 if (snapshot.exists()) {
@@ -603,7 +794,7 @@ export async function getUsers(forceRefresh = false) {
                     return list;
                 }
             } catch (err: any) {
-                console.warn("[RTDB FALLBACK] getUsers fallback to SQLite:", err?.message || err);
+                warnRtdb("[RTDB FALLBACK] getUsers fallback to SQLite:", err?.message || err);
             }
         }
 
@@ -631,7 +822,7 @@ export async function getUserById(id: string, forceRefresh = false) {
         }
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const snapshot = await withRtdbTimeout(get(ref(rtdb, `users/${id}`)), "getUserById");
             if (snapshot.exists()) {
@@ -641,7 +832,7 @@ export async function getUserById(id: string, forceRefresh = false) {
             }
             return null;
         } catch (err: any) {
-            console.warn(`[RTDB FALLBACK] getUserById fallback to SQLite for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB FALLBACK] getUserById fallback to SQLite for ${id}:`, err?.message || err);
         }
     }
 
@@ -772,6 +963,22 @@ async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false
         if (userData.kycStatus !== undefined) mapped.kycStatus = userData.kycStatus;
         if (userData.role !== undefined) mapped.role = userData.role;
         if (userData.isOnline !== undefined) mapped.isOnline = !!userData.isOnline;
+        if (userData.liveTickerEnabled !== undefined) mapped.liveTickerEnabled = !!userData.liveTickerEnabled;
+        if (userData.liveTickerVolume !== undefined) mapped.liveTickerVolume = String(userData.liveTickerVolume);
+        if (userData.liveTickerFeed !== undefined) {
+            if (typeof userData.liveTickerFeed === "string") {
+                try {
+                    const parsed = JSON.parse(userData.liveTickerFeed);
+                    mapped.liveTickerFeed = Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+                } catch {
+                    mapped.liveTickerFeed = [];
+                }
+            } else if (Array.isArray(userData.liveTickerFeed)) {
+                mapped.liveTickerFeed = userData.liveTickerFeed.slice(0, 20);
+            } else {
+                mapped.liveTickerFeed = [];
+            }
+        }
         if (userData.lastActive !== undefined) {
             mapped.lastActive = normalizeDateValue(userData.lastActive) || new Date();
         }
@@ -810,6 +1017,9 @@ async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false
             if (mapped.createdAt === undefined) mapped.createdAt = new Date();
             if (mapped.lastActive === undefined) mapped.lastActive = new Date();
             if (mapped.isOnline === undefined) mapped.isOnline = false;
+            if (mapped.liveTickerEnabled === undefined) mapped.liveTickerEnabled = false;
+            if (mapped.liveTickerVolume === undefined) mapped.liveTickerVolume = "0.00";
+            if (mapped.liveTickerFeed === undefined) mapped.liveTickerFeed = [];
 
             await db.insert(sqUsers).values(mapped).onConflictDoUpdate({
                 target: sqUsers.id,
@@ -845,20 +1055,24 @@ export async function createUser(user: any) {
     if (userData.walletBalance === undefined) userData.walletBalance = "0.00";
     if (userData.totalEarnings === undefined) userData.totalEarnings = "0.00";
     if (userData.referralIncome === undefined) userData.referralIncome = "0.00";
+    if (userData.earnedCommission === undefined) userData.earnedCommission = "0.00";
     if (userData.kycStatus === undefined) userData.kycStatus = "Not Submitted";
     if (userData.role === undefined) userData.role = "user";
     if (userData.createdAt === undefined) userData.createdAt = new Date();
     if (userData.lastActive === undefined) userData.lastActive = new Date();
     if (userData.isOnline === undefined) userData.isOnline = false;
+    if (userData.liveTickerEnabled === undefined) userData.liveTickerEnabled = false;
+    if (userData.liveTickerVolume === undefined) userData.liveTickerVolume = "0.00";
+    if (userData.liveTickerFeed === undefined) userData.liveTickerFeed = [];
 
     await dualWriteUserToSQLite(id, userData, false);
     patchUserInCaches(id, userData);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(set(ref(rtdb, `users/${id}`), sanitizeForRtdb(userData)), "createUser");
         } catch (err: any) {
-            console.warn("[RTDB WARNING] createUser RTDB write failed (kept in SQLite):", err?.message || err);
+            warnRtdb("[RTDB WARNING] createUser RTDB write failed (kept in SQLite):", err?.message || err);
         }
     }
 
@@ -884,14 +1098,14 @@ export async function updateUser(id: string, data: any) {
 
     await dualWriteUserToSQLite(id, updateData, true);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const cleanPatch = sanitizeForRtdb(updateData);
             if (cleanPatch && Object.keys(cleanPatch).length > 0) {
                 await withRtdbTimeout(update(ref(rtdb, `users/${id}`), cleanPatch), "updateUser");
             }
         } catch (err: any) {
-            console.warn(`[RTDB WARNING] updateUser failed for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB WARNING] updateUser failed for ${id}:`, err?.message || err);
         }
     }
 
@@ -920,7 +1134,7 @@ export async function deleteUser(id: string) {
         console.error("[SQLITE DELETE USER ERROR]", sqErr);
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const [banks, txs, tickets] = await Promise.all([
                 getBankAccounts(id).catch(() => []),
@@ -939,7 +1153,7 @@ export async function deleteUser(id: string) {
             ];
             await withRtdbTimeout(Promise.all(deletions), "deleteUser");
         } catch (rtdbErr: any) {
-            console.warn("[RTDB DELETE USER WARNING]", rtdbErr?.message || rtdbErr);
+            warnRtdb("[RTDB DELETE USER WARNING]", rtdbErr?.message || rtdbErr);
         }
     }
 
@@ -958,20 +1172,34 @@ export async function updateUserBalance(id: string, amount: number) {
         console.error("[SQLITE UPDATE USER BALANCE ERROR]", sqErr);
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(
                 update(ref(rtdb, `users/${id}`), { walletBalance: newBalance, balance: Number(newBalance) }),
                 "updateUserBalance"
             );
         } catch (rtdbErr: any) {
-            console.warn("[RTDB WARNING] updateUserBalance failed:", rtdbErr?.message || rtdbErr);
+            warnRtdb("[RTDB WARNING] updateUserBalance failed:", rtdbErr?.message || rtdbErr);
         }
     }
 
     const updatedUser = { ...user, walletBalance: newBalance, balance: Number(newBalance) };
     patchUserInCaches(id, updatedUser);
     return normalizeUser(updatedUser);
+}
+
+export async function adjustUserCommissionBalance(id: string, earnedDelta: number, referralDelta = 0) {
+    const user = (await getUserById(id)) || (await readSQLiteUserById(id));
+    if (!user) return null;
+    const currentEarned = parseFloat(String(user.earnedCommission || "0"));
+    const currentReferral = parseFloat(String(user.referralIncome || "0"));
+    const nextEarned = Math.max(0, (Number.isFinite(currentEarned) ? currentEarned : 0) + earnedDelta).toFixed(2);
+    const nextReferral = Math.max(0, (Number.isFinite(currentReferral) ? currentReferral : 0) + referralDelta).toFixed(2);
+
+    return await updateUser(id, {
+        earnedCommission: nextEarned,
+        referralIncome: nextReferral
+    });
 }
 
 export async function getUsersByReferrer(referralCode: string) {
@@ -1023,7 +1251,7 @@ export async function getTransactions(userId?: string, forceRefresh = false) {
             .limit(50);
 
         const baseTxs = rows.map((t: any) => normalizeTransaction(t)).filter(Boolean);
-        if (rtdb && baseTxs.length > 0) {
+        if (isRtdbCurrentlyAvailable() && rtdb && baseTxs.length > 0) {
             const idsToRefresh = Array.from(
                 new Set([
                     ...baseTxs.filter(t => t.status === "pending").map(t => t.id),
@@ -1059,7 +1287,7 @@ export async function getTransactions(userId?: string, forceRefresh = false) {
     const runner = (async () => {
         let allTxs: any[] | null = null;
 
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 const snapshot = await withRtdbTimeout(get(ref(rtdb, "transactions")), "getTransactions");
                 if (snapshot.exists()) {
@@ -1071,7 +1299,7 @@ export async function getTransactions(userId?: string, forceRefresh = false) {
                     return allTxs;
                 }
             } catch (err: any) {
-                console.warn("[RTDB FALLBACK] getTransactions fallback to SQLite:", err?.message || err);
+                warnRtdb("[RTDB FALLBACK] getTransactions fallback to SQLite:", err?.message || err);
             }
         }
 
@@ -1124,7 +1352,7 @@ export async function getRecentApprovedTransactions(limitCount = 15) {
         return filtered.slice(0, limitCount);
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const snapshot = await withRtdbTimeout(
                 get(rtdbQuery(ref(rtdb, "transactions"), limitToLast(25))),
@@ -1141,7 +1369,7 @@ export async function getRecentApprovedTransactions(limitCount = 15) {
                 }
             }
         } catch (err: any) {
-            console.warn("[RTDB FALLBACK] getRecentApprovedTransactions:", err?.message || err);
+            warnRtdb("[RTDB FALLBACK] getRecentApprovedTransactions:", err?.message || err);
         }
     }
 
@@ -1161,14 +1389,14 @@ export async function getRecentApprovedTransactions(limitCount = 15) {
 export async function getTransactionById(id: string) {
     if (!id) return null;
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const snapshot = await withRtdbTimeout(get(ref(rtdb, `transactions/${id}`)), "getTransactionById");
             if (snapshot.exists()) {
                 return normalizeTransaction({ ...snapshot.val(), id });
             }
         } catch (err: any) {
-            console.warn(`[RTDB FALLBACK] getTransactionById fallback for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB FALLBACK] getTransactionById fallback for ${id}:`, err?.message || err);
         }
     }
 
@@ -1249,11 +1477,11 @@ export async function createTransaction(tx: any) {
     invalidateTransactionCache();
     await dualWriteTransactionToSQLite(id, txData, false);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(set(ref(rtdb, `transactions/${id}`), sanitizeForRtdb(txData)), "createTransaction");
         } catch (err: any) {
-            console.warn("[RTDB WARNING] createTransaction failed:", err?.message || err);
+            warnRtdb("[RTDB WARNING] createTransaction failed:", err?.message || err);
         }
     }
     return normalizeTransaction(txData);
@@ -1275,14 +1503,14 @@ export async function updateTransaction(id: string, data: any) {
     invalidateTransactionCache();
     await dualWriteTransactionToSQLite(id, updateData, true);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const cleanPatch = sanitizeForRtdb(updateData);
             if (cleanPatch && Object.keys(cleanPatch).length > 0) {
                 await withRtdbTimeout(update(ref(rtdb, `transactions/${id}`), cleanPatch), "updateTransaction");
             }
         } catch (err: any) {
-            console.warn(`[RTDB WARNING] updateTransaction failed for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB WARNING] updateTransaction failed for ${id}:`, err?.message || err);
         }
     }
 
@@ -1375,24 +1603,18 @@ export async function approveDepositTransaction(id: string, _adminId: string) {
             const txAmount = parseFloat(String(tx.amount || "0"));
             if (!Number.isFinite(txAmount) || txAmount <= 0) return null;
 
-            const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
-            const newBalance = (currentBalance + txAmount).toFixed(2);
+            const parsedExistingComm = parseFloat(String(user.earnedCommission || "0"));
+            const existingComm = Number.isFinite(parsedExistingComm) ? parsedExistingComm : 0;
+            const newEarnedCommission = (existingComm + txAmount).toFixed(2);
 
-            const currentEarnings = parseFloat(String(user.totalEarnings || "0"));
+            const parsedEarnings = parseFloat(String(user.totalEarnings || "0"));
+            const currentEarnings = Number.isFinite(parsedEarnings) ? parsedEarnings : 0;
             const newEarnings = (currentEarnings + txAmount).toFixed(2);
 
-            const existingComm =
-                user.earnedCommission !== undefined && user.earnedCommission !== null
-                    ? parseFloat(String(user.earnedCommission || "0"))
-                    : Number((currentBalance * 0.06).toFixed(2));
-            const addedComm = Number((txAmount * 0.06).toFixed(2));
-            const newEarnedCommission = (existingComm + addedComm).toFixed(2);
-
+            // Credit 100% of the approved USDT Sell fund amount directly to Earned Commission
             await updateUser(user.id, {
-                walletBalance: newBalance,
-                balance: Number(newBalance),
-                totalEarnings: newEarnings,
-                earnedCommission: newEarnedCommission
+                earnedCommission: newEarnedCommission,
+                totalEarnings: newEarnings
             });
 
             const approvedNow = new Date();
@@ -1406,9 +1628,9 @@ export async function approveDepositTransaction(id: string, _adminId: string) {
                 id: "act-usdt-app-" + Date.now(),
                 userId: user.id,
                 activityType: "USDT_SELL_APPROVED",
-                activityDescription: `USDT Sell approved (+₹${txAmount.toFixed(2)}) with 6% commission updated`,
+                activityDescription: `USDT Sell approved (+₹${txAmount.toFixed(2)} credited 100% to Earned Commission)`,
                 createdAt: approvedNow,
-                metadata: { txId: id, usdtAmount: tx.usdtAmount, inrAmount: txAmount, addedCommission: addedComm }
+                metadata: { txId: id, usdtAmount: tx.usdtAmount, inrAmount: txAmount, addedCommission: txAmount }
             });
 
             return updatedTx;
@@ -1452,7 +1674,7 @@ export async function getBankAccounts(userId?: string, forceRefresh = false) {
     // Single-user path: NEVER download entire bankAccounts collection
     if (cacheKey !== "all") {
         const localBanks = await readSQLiteBankAccounts(userId);
-        if (rtdb && localBanks.length > 0) {
+        if (isRtdbCurrentlyAvailable() && rtdb && localBanks.length > 0) {
             const refreshed = await Promise.all(
                 localBanks.map((b: any) => getBankAccountById(b.id).catch(() => b))
             );
@@ -1469,7 +1691,7 @@ export async function getBankAccounts(userId?: string, forceRefresh = false) {
     }
 
     const runner = (async () => {
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 const snapshot = await withRtdbTimeout(get(ref(rtdb, "bankAccounts")), "getBankAccounts");
                 if (snapshot.exists()) {
@@ -1479,7 +1701,7 @@ export async function getBankAccounts(userId?: string, forceRefresh = false) {
                     return allBanks;
                 }
             } catch (err: any) {
-                console.warn("[RTDB FALLBACK] getBankAccounts fallback to SQLite:", err?.message || err);
+                warnRtdb("[RTDB FALLBACK] getBankAccounts fallback to SQLite:", err?.message || err);
             }
         }
 
@@ -1501,14 +1723,14 @@ export async function getBankAccounts(userId?: string, forceRefresh = false) {
 export async function getBankAccountById(id: string) {
     if (!id) return null;
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const snapshot = await withRtdbTimeout(get(ref(rtdb, `bankAccounts/${id}`)), "getBankAccountById");
             if (snapshot.exists()) {
                 return normalizeBankAccount({ ...snapshot.val(), id });
             }
         } catch (err: any) {
-            console.warn(`[RTDB FALLBACK] getBankAccountById fallback for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB FALLBACK] getBankAccountById fallback for ${id}:`, err?.message || err);
         }
     }
 
@@ -1585,11 +1807,11 @@ export async function createBankAccount(account: any) {
 
     await dualWriteBankAccountToSQLite(id, accountData, false);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(set(ref(rtdb, `bankAccounts/${id}`), sanitizeForRtdb(accountData)), "createBankAccount");
         } catch (err: any) {
-            console.warn("[RTDB WARNING] createBankAccount failed:", err?.message || err);
+            warnRtdb("[RTDB WARNING] createBankAccount failed:", err?.message || err);
         }
     }
     return normalizeBankAccount(accountData);
@@ -1611,14 +1833,14 @@ export async function updateBankAccount(id: string, data: any) {
 
     await dualWriteBankAccountToSQLite(id, updateData, true);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const cleanPatch = sanitizeForRtdb(updateData);
             if (cleanPatch && Object.keys(cleanPatch).length > 0) {
                 await withRtdbTimeout(update(ref(rtdb, `bankAccounts/${id}`), cleanPatch), "updateBankAccount");
             }
         } catch (err: any) {
-            console.warn(`[RTDB WARNING] updateBankAccount failed for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB WARNING] updateBankAccount failed for ${id}:`, err?.message || err);
         }
     }
 
@@ -1635,11 +1857,11 @@ export async function deleteBankAccount(id: string) {
         console.error("[SQLITE DELETE BANK ERROR]", sqErr);
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(remove(ref(rtdb, `bankAccounts/${id}`)), "deleteBankAccount");
         } catch (err: any) {
-            console.warn(`[RTDB WARNING] deleteBankAccount failed for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB WARNING] deleteBankAccount failed for ${id}:`, err?.message || err);
         }
     }
     return existing;
@@ -1723,7 +1945,7 @@ export async function getSupportTickets(userId?: string, forceRefresh = false) {
             .orderBy(desc(sqSupportTickets.createdAt))
             .limit(25);
         const localTickets = rows.map((t: any) => normalizeSupportTicket(t)).filter(Boolean);
-        if (rtdb && localTickets.length > 0) {
+        if (isRtdbCurrentlyAvailable() && rtdb && localTickets.length > 0) {
             const refreshed = await Promise.all(
                 localTickets.map(async (t: any) => {
                     try {
@@ -1753,7 +1975,7 @@ export async function getSupportTickets(userId?: string, forceRefresh = false) {
     }
 
     const runner = (async () => {
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 const snapshot = await withRtdbTimeout(get(ref(rtdb, "supportTickets")), "getSupportTickets");
                 if (snapshot.exists()) {
@@ -1765,7 +1987,7 @@ export async function getSupportTickets(userId?: string, forceRefresh = false) {
                     return allTickets;
                 }
             } catch (err: any) {
-                console.warn("[RTDB FALLBACK] getSupportTickets fallback to SQLite:", err?.message || err);
+                warnRtdb("[RTDB FALLBACK] getSupportTickets fallback to SQLite:", err?.message || err);
             }
         }
 
@@ -1791,11 +2013,11 @@ export async function saveSupportTicket(ticket: any) {
     invalidateTicketCache();
     await dualWriteSupportTicketToSQLite(id, ticketData, false);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(set(ref(rtdb, `supportTickets/${id}`), sanitizeForRtdb(ticketData)), "saveSupportTicket");
         } catch (err: any) {
-            console.warn("[RTDB WARNING] saveSupportTicket failed:", err?.message || err);
+            warnRtdb("[RTDB WARNING] saveSupportTicket failed:", err?.message || err);
         }
     }
     return normalizeSupportTicket(ticketData);
@@ -1807,14 +2029,14 @@ export async function updateSupportTicket(id: string, data: any) {
     invalidateTicketCache();
     await dualWriteSupportTicketToSQLite(id, updateData, true);
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const cleanPatch = sanitizeForRtdb(updateData);
             if (cleanPatch && Object.keys(cleanPatch).length > 0) {
                 await withRtdbTimeout(update(ref(rtdb, `supportTickets/${id}`), cleanPatch), "updateSupportTicket");
             }
         } catch (err: any) {
-            console.warn(`[RTDB WARNING] updateSupportTicket failed for ${id}:`, err?.message || err);
+            warnRtdb(`[RTDB WARNING] updateSupportTicket failed for ${id}:`, err?.message || err);
         }
     }
     return { id, ...updateData };
@@ -1858,7 +2080,7 @@ export async function getNotifications(userId?: string) {
     try {
         const itemsById = new Map<string, any>();
 
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 if (userId && userId !== "all") {
                     // Single-user path: NEVER fetch top-level notifications collection
@@ -1883,7 +2105,7 @@ export async function getNotifications(userId?: string) {
                     }
                 }
             } catch (rtdbErr: any) {
-                console.warn(`[RTDB FALLBACK] getNotifications fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
+                warnRtdb(`[RTDB FALLBACK] getNotifications fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
             }
         }
 
@@ -1956,7 +2178,7 @@ export async function createNotification(notif: any) {
         }
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const targetPath = notifData.userId ? `notifications/${notifData.userId}/${id}` : `notifications/${id}`;
             await withRtdbTimeout(
@@ -1970,7 +2192,7 @@ export async function createNotification(notif: any) {
                 "createNotification"
             );
         } catch (rtdbErr: any) {
-            console.warn("[RTDB] createNotification failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
+            warnRtdb("[RTDB] createNotification failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
         }
     }
 
@@ -2010,7 +2232,7 @@ export async function saveNotification(notif: any) {
                 createdAt: createdAtIso
             };
 
-            if (rtdb) {
+            if (isRtdbCurrentlyAvailable() && rtdb) {
                 try {
                     if (updatedUserId) {
                         await withRtdbTimeout(
@@ -2024,7 +2246,7 @@ export async function saveNotification(notif: any) {
                         );
                     }
                 } catch (rtdbErr: any) {
-                    console.warn("[RTDB] saveNotification update failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
+                    warnRtdb("[RTDB] saveNotification update failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
                 }
             }
 
@@ -2044,7 +2266,7 @@ export async function markNotificationRead(id: string) {
         const rows = await db.select().from(sqNotifications).where(eq(sqNotifications.id, id)).limit(1);
         const existing = rows[0];
 
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 if (existing?.userId) {
                     const userNotifRef = ref(rtdb, `notifications/${existing.userId}/${id}`);
@@ -2068,7 +2290,7 @@ export async function markNotificationRead(id: string) {
                     }
                 }
             } catch (rtdbErr: any) {
-                console.warn("[RTDB] markNotificationRead failed, updated SQLite:", rtdbErr?.message || rtdbErr);
+                warnRtdb("[RTDB] markNotificationRead failed, updated SQLite:", rtdbErr?.message || rtdbErr);
             }
         }
 
@@ -2096,7 +2318,7 @@ export async function getSiteSettings(forceRefresh = false) {
     }
 
     const runner = (async () => {
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 const snapshot = await withRtdbTimeout(get(ref(rtdb, "settings")), "getSiteSettings");
                 if (snapshot.exists()) {
@@ -2109,7 +2331,7 @@ export async function getSiteSettings(forceRefresh = false) {
                     }
                 }
             } catch (err: any) {
-                console.warn("[RTDB FALLBACK] getSiteSettings fallback to SQLite:", err?.message || err);
+                warnRtdb("[RTDB FALLBACK] getSiteSettings fallback to SQLite:", err?.message || err);
             }
         }
 
@@ -2161,6 +2383,9 @@ export async function saveSiteSettings(data: any) {
         if (updateData.stockFundRate !== undefined) mapped.stockFundRate = String(updateData.stockFundRate);
         if (updateData.ratFundRate !== undefined) mapped.ratFundRate = String(updateData.ratFundRate);
         if (updateData.usdtWalletAddress !== undefined) mapped.usdtWalletAddress = String(updateData.usdtWalletAddress);
+        if (updateData.lastDailyResetDate !== undefined && updateData.lastDailyResetDate !== null) {
+            mapped.lastDailyResetDate = String(updateData.lastDailyResetDate).trim();
+        }
 
         if (Object.keys(mapped).length > 0) {
             await db.insert(sqSiteSettings).values({ id: "admin", ...mapped }).onConflictDoUpdate({
@@ -2186,11 +2411,11 @@ export async function saveSiteSettings(data: any) {
     }
 
     const rtdbPayload = sanitizeForRtdb({ id: "admin", ...updateData });
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(update(ref(rtdb, "settings/admin"), rtdbPayload), "saveSiteSettings");
         } catch (rtdbErr: any) {
-            console.warn("[RTDB WARNING] saveSiteSettings failed:", rtdbErr?.message || rtdbErr);
+            warnRtdb("[RTDB WARNING] saveSiteSettings failed:", rtdbErr?.message || rtdbErr);
         }
     }
 
@@ -2199,6 +2424,166 @@ export async function saveSiteSettings(data: any) {
         siteSettingsCache = { data: latest, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
     }
     return latest;
+}
+
+const IST_OFFSET_MS = 330 * 60 * 1000;
+
+export function getIstDateKey(nowMs: number = Date.now()): string {
+    const safeMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+    try {
+        return new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Kolkata",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+        }).format(new Date(safeMs));
+    } catch {
+        return new Date(safeMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+    }
+}
+
+/**
+ * Ensures live ticker volume (₹5,00,000 target), live ticker feed, and earned commission
+ * reset automatically to 0 once per calendar day at 12:00 AM IST (Asia/Kolkata).
+ * Safe on cold starts and concurrent calls; returns true when a reset ran.
+ */
+export async function ensureDailyMidnightReset(overrideDateKey?: string): Promise<boolean> {
+    const todayKey =
+        overrideDateKey && /^\d{4}-\d{2}-\d{2}$/.test(overrideDateKey)
+            ? overrideDateKey
+            : getIstDateKey();
+
+    if (lastVerifiedDailyResetDate === todayKey) {
+        return false;
+    }
+    if (dailyResetInFlightPromise) {
+        return dailyResetInFlightPromise;
+    }
+
+    const runner = (async (): Promise<boolean> => {
+        try {
+            await hydrateSQLiteFromBackupIfEmpty();
+            const settings = await getSiteSettings(false);
+            if (!settings) {
+                return false;
+            }
+
+            const storedDate =
+                typeof settings.lastDailyResetDate === "string"
+                    ? settings.lastDailyResetDate.trim()
+                    : "";
+
+            // First-time initialization: record today's IST date without wiping current balances mid-day
+            if (!storedDate || !/^\d{4}-\d{2}-\d{2}$/.test(storedDate)) {
+                await db
+                    .update(sqSiteSettings)
+                    .set({ lastDailyResetDate: todayKey })
+                    .where(eq(sqSiteSettings.id, "admin"));
+                if (isRtdbCurrentlyAvailable() && rtdb) {
+                    try {
+                        await withRtdbTimeout(
+                            update(ref(rtdb, "settings/admin"), { lastDailyResetDate: todayKey }),
+                            "initDailyResetDate"
+                        );
+                    } catch (err: any) {
+                        warnRtdb("[RTDB WARNING] initDailyResetDate failed:", err?.message || err);
+                    }
+                }
+                siteSettingsCache = {
+                    data: { ...settings, lastDailyResetDate: todayKey },
+                    expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS,
+                };
+                lastVerifiedDailyResetDate = todayKey;
+                return false;
+            }
+
+            // Already reset for today (or clock slightly behind stored date)
+            if (storedDate >= todayKey) {
+                lastVerifiedDailyResetDate = todayKey;
+                return false;
+            }
+
+            // New IST day: find only users with non-zero daily ticker/commission values
+            const nonZeroCondition = sql`CAST(${sqUsers.liveTickerVolume} AS REAL) > 0 OR CAST(${sqUsers.earnedCommission} AS REAL) > 0 OR (${sqUsers.liveTickerFeed} IS NOT NULL AND ${sqUsers.liveTickerFeed} != '[]' AND ${sqUsers.liveTickerFeed} != '')`;
+            const affectedRows = await db
+                .select({ id: sqUsers.id })
+                .from(sqUsers)
+                .where(nonZeroCondition);
+
+            const affectedIds = affectedRows
+                .map((r: any) => String(r?.id || "").trim())
+                .filter(Boolean);
+
+            if (affectedIds.length > 0) {
+                await db
+                    .update(sqUsers)
+                    .set({
+                        earnedCommission: "0.00",
+                        liveTickerVolume: "0.00",
+                        liveTickerFeed: [],
+                    })
+                    .where(nonZeroCondition);
+            }
+
+            await db
+                .update(sqSiteSettings)
+                .set({ lastDailyResetDate: todayKey })
+                .where(eq(sqSiteSettings.id, "admin"));
+
+            // Invalidate user & settings caches so no stale pre-midnight values are served
+            userByIdCache.clear();
+            usersListCache = null;
+            siteSettingsCache = null;
+            lastVerifiedDailyResetDate = todayKey;
+
+            // Dual-write only affected user nodes + reset marker to RTDB when online
+            if (isRtdbCurrentlyAvailable() && rtdb) {
+                const BATCH_SIZE = 100;
+                for (let i = 0; i < affectedIds.length; i += BATCH_SIZE) {
+                    const chunk = affectedIds.slice(i, i + BATCH_SIZE);
+                    const multiPatch: Record<string, any> = {};
+                    for (const uid of chunk) {
+                        multiPatch[`users/${uid}/earnedCommission`] = "0.00";
+                        multiPatch[`users/${uid}/liveTickerVolume`] = "0.00";
+                        multiPatch[`users/${uid}/liveTickerFeed`] = [];
+                    }
+                    try {
+                        await withRtdbTimeout(update(ref(rtdb), multiPatch), "dailyMidnightResetUsers");
+                    } catch (err: any) {
+                        warnRtdb("[RTDB WARNING] dailyMidnightResetUsers failed:", err?.message || err);
+                        break;
+                    }
+                }
+                if (isRtdbCurrentlyAvailable() && rtdb) {
+                    try {
+                        await withRtdbTimeout(
+                            update(ref(rtdb, "settings/admin"), { lastDailyResetDate: todayKey }),
+                            "dailyMidnightResetMarker"
+                        );
+                    } catch (err: any) {
+                        warnRtdb("[RTDB WARNING] dailyMidnightResetMarker failed:", err?.message || err);
+                    }
+                }
+            }
+
+            console.log(
+                `[DAILY RESET] Midnight IST (${todayKey}) reset completed for ${affectedIds.length} user(s) (previous: ${storedDate}).`
+            );
+            return true;
+        } catch (err: any) {
+            console.error("[DAILY RESET ERROR]", err?.message || err);
+            return false;
+        }
+    })();
+
+    dailyResetInFlightPromise = runner;
+    try {
+        return await runner;
+    } finally {
+        if (dailyResetInFlightPromise === runner) {
+            dailyResetInFlightPromise = null;
+        }
+    }
 }
 
 
@@ -2234,7 +2619,7 @@ export async function getLoginHistory(userId: string) {
     try {
         const itemsById = new Map<string, any>();
 
-        if (rtdb && userId) {
+        if (isRtdbCurrentlyAvailable() && rtdb && userId) {
             try {
                 // Fetch ONLY this user's loginHistory node, capped at 25 latest records
                 const userSnap = await withRtdbTimeout(
@@ -2247,7 +2632,7 @@ export async function getLoginHistory(userId: string) {
                     }
                 }
             } catch (rtdbErr: any) {
-                console.warn(`[RTDB FALLBACK] getLoginHistory fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
+                warnRtdb(`[RTDB FALLBACK] getLoginHistory fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
             }
         }
 
@@ -2304,7 +2689,7 @@ export async function addLoginHistory(entry: any) {
         }
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             const targetPath = entryData.userId ? `loginHistory/${entryData.userId}/${id}` : `loginHistory/${id}`;
             await withRtdbTimeout(
@@ -2318,7 +2703,7 @@ export async function addLoginHistory(entry: any) {
                 "addLoginHistory"
             );
         } catch (rtdbErr: any) {
-            console.warn("[RTDB] addLoginHistory failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
+            warnRtdb("[RTDB] addLoginHistory failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
         }
     }
 
@@ -2403,7 +2788,7 @@ export async function addUserActivityLog(log: {
         }
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(
                 set(
@@ -2416,7 +2801,7 @@ export async function addUserActivityLog(log: {
                 "addUserActivityLog"
             );
         } catch (rtdbErr: any) {
-            console.warn("[RTDB] addUserActivityLog failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
+            warnRtdb("[RTDB] addUserActivityLog failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
         }
     }
 
@@ -2450,7 +2835,7 @@ export async function getUserActivityLogs(options: {
 
         const logsById = new Map<string, any>();
 
-        if (rtdb) {
+        if (isRtdbCurrentlyAvailable() && rtdb) {
             try {
                 const [logsSnap, legacySnap] = await withRtdbTimeout(
                     Promise.all([
@@ -2482,7 +2867,7 @@ export async function getUserActivityLogs(options: {
                     }
                 }
             } catch (rtdbErr: any) {
-                console.warn("[RTDB FALLBACK] getUserActivityLogs fallback to SQLite:", rtdbErr?.message || rtdbErr);
+                warnRtdb("[RTDB FALLBACK] getUserActivityLogs fallback to SQLite:", rtdbErr?.message || rtdbErr);
             }
         }
 
@@ -2585,7 +2970,7 @@ export async function updateUserPresence(userId: string, isOnline: boolean) {
         console.warn("[SQLITE PRESENCE WARNING]", sqErr?.message || sqErr);
     }
 
-    if (rtdb) {
+    if (isRtdbCurrentlyAvailable() && rtdb) {
         try {
             await withRtdbTimeout(
                 set(ref(rtdb, `presence/${userId}`), {
@@ -2596,13 +2981,13 @@ export async function updateUserPresence(userId: string, isOnline: boolean) {
                 "updateUserPresence"
             );
         } catch (rtdbErr: any) {
-            console.warn("[RTDB PRESENCE WARNING]", rtdbErr?.message || rtdbErr);
+            warnRtdb("[RTDB PRESENCE WARNING]", rtdbErr?.message || rtdbErr);
         }
     }
 }
 
 export async function getAllPresenceMap(forceRefresh = false): Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> {
-    if (!rtdb) return {};
+    if (!isRtdbCurrentlyAvailable() || !rtdb) return {};
     if (!forceRefresh && presenceMapCache && Date.now() < presenceMapCache.expiresAt) {
         return presenceMapCache.data;
     }

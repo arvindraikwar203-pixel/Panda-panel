@@ -176,10 +176,24 @@ function runStartupMigrations() {
   if (!userCols.some(c => c.name === "live_ticker_enabled")) {
     sqlite.exec(`ALTER TABLE users ADD COLUMN live_ticker_enabled INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!userCols.some(c => c.name === "live_ticker_volume")) {
+    sqlite.exec(`ALTER TABLE users ADD COLUMN live_ticker_volume TEXT NOT NULL DEFAULT '0.00'`);
+  }
+  if (!userCols.some(c => c.name === "live_ticker_feed")) {
+    sqlite.exec(`ALTER TABLE users ADD COLUMN live_ticker_feed TEXT NOT NULL DEFAULT '[]'`);
+  }
   const txCols = sqlite.prepare("PRAGMA table_info(transactions)").all() as Array<{ name: string }>;
   if (!txCols.some(c => c.name === "usdt_amount")) {
     sqlite.exec(`ALTER TABLE transactions ADD COLUMN usdt_amount TEXT`);
   }
+  const settingsCols = sqlite.prepare("PRAGMA table_info(site_settings)").all() as Array<{ name: string }>;
+  if (!settingsCols.some(c => c.name === "last_daily_reset_date")) {
+    sqlite.exec(`ALTER TABLE site_settings ADD COLUMN last_daily_reset_date TEXT`);
+  }
+  const todayIst = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+  sqlite
+    .prepare(`UPDATE site_settings SET last_daily_reset_date = ? WHERE last_daily_reset_date IS NULL OR trim(last_daily_reset_date) = ''`)
+    .run(todayIst);
 }
 
 // First-time database initialization with safe automatic healing

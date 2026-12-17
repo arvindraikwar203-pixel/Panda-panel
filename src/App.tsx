@@ -1,10 +1,23 @@
 import { apiFetch } from "./lib/api";
-import { rtdb, ref, set, onDisconnect, onValue } from "./lib/firebase";
+import {
+  rtdb,
+  ref,
+  set,
+  onDisconnect,
+  onValue,
+  isRtdbClientReady,
+  onRtdbClientAvailabilityChange,
+  markRtdbClientUnavailable,
+} from "./lib/firebase";
 import {
   DEFAULT_MIN_DEPOSIT,
+  LIVE_TICKER_TARGET,
+  getIstDateKey,
+  getMsUntilNextIstMidnight,
   resolveMinDeposit,
   normalizeClientUser,
   formatSafeDate,
+  formatSafeTime,
   safeInitials,
   safeIdPreview,
   safeString,
@@ -12,7 +25,7 @@ import {
 } from "./lib/safeFormat";
 import React, { useState, useEffect, useRef } from "react";
 import { 
-  Shield, Landmark, Users, MessageSquare, Bell, LogOut, Key, UserCheck, 
+  Shield, Landmark, Users, MessageSquare, Bell, LogOut, Key, UserCheck, Clock,
   HelpCircle, ChevronRight, X, User as UserIcon, Settings, Calendar, Award, RefreshCw, Smartphone, ShieldAlert
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
@@ -47,7 +60,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
   cleanFundRate: 90,
   stockFundRate: 90.5,
   ratFundRate: 88,
-  liveActivityEnabled: true,
+  liveActivityEnabled: false,
   usdtWalletAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 };
 
@@ -140,7 +153,13 @@ function normalizeSettingsPatch(raw: any, prev: SiteSettings, isFullSnapshot = f
 export default function App() {
   const [splash, setSplash] = useState(true);
   const [token, setToken] = useState<string | null>(localStorage.getItem("panda_token"));
-  const { activities, isLocked: tickerLocked, refresh: refreshLiveActivity } = useLiveActivity();
+  const {
+    activities,
+    setActivities,
+    isLocked: tickerLocked,
+    setIsLocked: setTickerLocked,
+    refresh: refreshLiveActivity,
+  } = useLiveActivity();
   const [user, setUser] = useState<User | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [totalDeposit, setTotalDeposit] = useState<number>(0);
@@ -207,6 +226,9 @@ export default function App() {
         const normalized = normalizeClientUser(data);
         if (normalized) {
           setUser(normalized);
+          if (Array.isArray(normalized.liveTickerFeed)) {
+            setActivities(normalized.liveTickerFeed.filter(Boolean).slice(0, 20));
+          }
         } else {
           handleLogout();
         }
@@ -238,6 +260,9 @@ export default function App() {
             .reduce((sum: number, t: any) => sum + safeNumber(t?.amount, 0), 0);
           setTotalDeposit(fallbackTotal);
         }
+        if (Array.isArray(data.liveTickerFeed)) {
+          setActivities(data.liveTickerFeed.filter(Boolean).slice(0, 20));
+        }
         setUser(prev => {
           if (!prev) return null;
           return normalizeClientUser({
@@ -245,6 +270,10 @@ export default function App() {
             walletBalance: data.walletBalance !== undefined ? safeNumber(data.walletBalance, prev.walletBalance) : prev.walletBalance,
             totalEarnings: data.totalEarnings !== undefined ? safeNumber(data.totalEarnings, prev.totalEarnings) : prev.totalEarnings,
             referralIncome: data.referralIncome !== undefined ? safeNumber(data.referralIncome, prev.referralIncome) : prev.referralIncome,
+            earnedCommission: data.earnedCommission !== undefined ? safeNumber(data.earnedCommission, prev.earnedCommission || 0) : prev.earnedCommission,
+            liveTickerEnabled: data.liveTickerEnabled !== undefined ? Boolean(data.liveTickerEnabled) : prev.liveTickerEnabled,
+            liveTickerVolume: data.liveTickerVolume !== undefined ? safeNumber(data.liveTickerVolume, prev.liveTickerVolume || 0) : prev.liveTickerVolume,
+            liveTickerFeed: Array.isArray(data.liveTickerFeed) ? data.liveTickerFeed : prev.liveTickerFeed,
             kycStatus: data.kycStatus || prev.kycStatus
           });
         });
@@ -287,11 +316,22 @@ export default function App() {
     }
   };
 
+  const [rtdbAvailable, setRtdbAvailable] = useState<boolean>(() => isRtdbClientReady());
   const rtdbSettingsSyncedRef = useRef(false);
+  const lastSeenIstDateRef = useRef<string>(getIstDateKey());
   const refreshLiveActivityRef = useRef(refreshLiveActivity);
   refreshLiveActivityRef.current = refreshLiveActivity;
   const prevLiveEnabledRef = useRef<boolean | null>(null);
   const prevMinDepositRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return onRtdbClientAvailabilityChange((available) => {
+      setRtdbAvailable(available);
+      if (!available) {
+        rtdbSettingsSyncedRef.current = false;
+      }
+    });
+  }, []);
 
   const fetchGlobalSettings = async (forceRefresh = false) => {
     if (!forceRefresh && rtdbSettingsSyncedRef.current) return;
@@ -330,15 +370,15 @@ export default function App() {
   useEffect(() => {
     if (token) {
       handleRefreshData(false);
+      refreshLiveActivityRef.current(false);
     } else {
       fetchGlobalSettings(false);
     }
   }, [token]);
 
-  // Real-time listener on the single settings/admin node (~1 KB) so minDeposit and Live Ticker
-  // settings update immediately across all open dashboards without listening to large collections
+  // Real-time listener on the single settings/admin node (~1 KB) — attached only when RTDB is confirmed active
   useEffect(() => {
-    if (!rtdb) return;
+    if (!rtdb || !rtdbAvailable) return;
     const settingsRef = ref(rtdb, "settings/admin");
     const unsubscribe = onValue(
       settingsRef,
@@ -370,22 +410,57 @@ export default function App() {
         }
       },
       (err) => {
-        console.warn("[RTDB] settings listener warning:", err?.message || err);
+        const msg = String(err?.message || err || "").toLowerCase();
+        if (msg.includes("deactivated") || msg.includes("disabled") || msg.includes("offline")) {
+          markRtdbClientUnavailable(120_000);
+        }
       }
     );
     return () => unsubscribe();
-  }, []);
+  }, [rtdbAvailable]);
 
-  // Publish client online presence to RTDB once on login / visibility return (no polling intervals)
+  // Real-time listener on this user's single boolean liveTickerEnabled flag (~5 bytes) — attached only when RTDB is confirmed active
   useEffect(() => {
     const userId = user?.id;
-    if (!rtdb || !userId) return;
+    if (!rtdb || !rtdbAvailable || !userId) return;
+    const flagRef = ref(rtdb, `users/${userId}/liveTickerEnabled`);
+    let prevEnabled: boolean | null = null;
+    const unsubscribe = onValue(
+      flagRef,
+      (snapshot) => {
+        if (!snapshot.exists()) return;
+        const nextEnabled = parseSettingBoolean(snapshot.val(), false);
+        const didChange = prevEnabled !== null && prevEnabled !== nextEnabled;
+        prevEnabled = nextEnabled;
+        setUser((prev) => {
+          if (!prev || prev.id !== userId) return prev;
+          if (Boolean(prev.liveTickerEnabled) === nextEnabled) return prev;
+          return { ...prev, liveTickerEnabled: nextEnabled };
+        });
+        if (didChange) {
+          refreshLiveActivityRef.current(true);
+        }
+      },
+      (err) => {
+        const msg = String(err?.message || err || "").toLowerCase();
+        if (msg.includes("deactivated") || msg.includes("disabled") || msg.includes("offline")) {
+          markRtdbClientUnavailable(120_000);
+        }
+      }
+    );
+    return () => unsubscribe();
+  }, [user?.id, rtdbAvailable]);
+
+  // Publish client online presence to RTDB once on login / visibility return when RTDB is confirmed active
+  useEffect(() => {
+    const userId = user?.id;
+    if (!rtdb || !rtdbAvailable || !userId) return;
 
     let cancelled = false;
     const presenceRef = ref(rtdb, `presence/${userId}`);
 
     const pushPresence = (online: boolean) => {
-      if (cancelled) return;
+      if (cancelled || !isRtdbClientReady()) return;
       try {
         set(presenceRef, {
           isOnline: online,
@@ -427,7 +502,7 @@ export default function App() {
         document.removeEventListener("visibilitychange", handleVisibility);
       }
     };
-  }, [user?.id]);
+  }, [user?.id, rtdbAvailable]);
 
   const handleLoginSuccess = (newToken: string, loginUser: { id: string; username: string; role: "user" | "admin" }) => {
     localStorage.setItem("panda_token", newToken);
@@ -442,6 +517,9 @@ export default function App() {
     setTransactions([]);
     setTotalDeposit(0);
     setNotifications([]);
+    setBanks([]);
+    setActivities([]);
+    setTickerLocked(true);
     setCurrentTab("dashboard");
   };
 
@@ -507,40 +585,116 @@ export default function App() {
     }
   };
 
-  const handleToggleBankStatus = async (bankId: string, isActive: boolean) => {
-    if (!token) return;
-    try {
-      const response = await apiFetch(`/api/banks/${bankId}/toggle`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ isActive })
-      });
-      if (response.ok) {
-        fetchBanks(token);
-      }
-    } catch (err) {
-      console.error("Error toggling bank status", err);
-    }
-  };
-
   const unreadCount = Array.isArray(notifications) ? notifications.filter(n => n && !n.read).length : 0;
 
-  // 6% Deduction and Earned Commission Logic
-  const tickerDeposits = (activities || []).filter(a => a?.type === "deposit").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
-  const tickerWithdrawals = (activities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
-  const tickerVolume = tickerDeposits + tickerWithdrawals;
-  const tickerCommissionRaw = tickerVolume * 0.06;
   const minDeposit = resolveMinDeposit(settings);
-  const hasMinDeposit = totalDeposit >= minDeposit;
-  const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
-  const pandaBalanceDisplay = hasMinDeposit ? ((tickerDeposits - tickerWithdrawals) - tickerCommissionRaw) : 0;
+  const isLiveTickerActive = Boolean(settings?.liveActivityEnabled) || Boolean(user?.liveTickerEnabled);
+  const effectiveTickerLocked = user
+    ? tickerLocked && !Boolean(user.liveTickerEnabled) && user.role !== "admin"
+    : tickerLocked;
+  const isDailyTargetReached = Boolean(user) && safeNumber(user?.liveTickerVolume, 0) >= LIVE_TICKER_TARGET;
+  const displayEarnedCommission = user
+    ? Math.max(0, safeNumber(user.earnedCommission, 0) + safeNumber(user.referralIncome, 0))
+    : 0;
 
-  const baseBoardBalance = user ? (safeNumber(user.walletBalance, 0) + safeNumber(pandaBalanceDisplay, 0)) : 0;
-  const boardBalanceDeduction = baseBoardBalance * 0.06;
-  const displayEarnedCommission = user ? (safeNumber(user.referralIncome, 0) + tickerCommission + boardBalanceDeduction) : 0;
+  // Automatically refresh the open dashboard at 12:00 AM IST (and when returning to the tab on a new IST day)
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    let midnightTimer: number | undefined;
+    lastSeenIstDateRef.current = getIstDateKey();
+
+    const syncForNewDay = () => {
+      if (cancelled) return;
+      lastSeenIstDateRef.current = getIstDateKey();
+      fetchStats(token, true);
+      refreshLiveActivityRef.current(true);
+    };
+
+    const scheduleNext = () => {
+      const delay = getMsUntilNextIstMidnight() + 1500;
+      midnightTimer = window.setTimeout(() => {
+        syncForNewDay();
+        if (!cancelled) scheduleNext();
+      }, delay);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && getIstDateKey() !== lastSeenIstDateRef.current) {
+        syncForNewDay();
+      }
+    };
+
+    scheduleNext();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
+    }
+
+    return () => {
+      cancelled = true;
+      if (midnightTimer !== undefined) window.clearTimeout(midnightTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
+      }
+    };
+  }, [token]);
+
+  // Refresh live activity feed whenever the signed-in user's ticker active state changes
+  useEffect(() => {
+    if (!token || !user?.id) return;
+    if (isLiveTickerActive) {
+      refreshLiveActivityRef.current(false);
+    }
+  }, [token, user?.id, isLiveTickerActive]);
+
+  // Server-authoritative 5-second Live Ticker tick (only runs when active, unlocked, and below ₹5,00,000 daily target)
+  useEffect(() => {
+    const userId = user?.id;
+    if (!token || !userId || !isLiveTickerActive || effectiveTickerLocked || isDailyTargetReached) return;
+
+    let cancelled = false;
+    let tickInFlight = false;
+
+    const runTick = async () => {
+      if (cancelled || tickInFlight) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      tickInFlight = true;
+      try {
+        const response = await apiFetch("/api/live-ticker/tick", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok || cancelled) return;
+        const contentType = response.headers.get("content-type");
+        if (!contentType || !contentType.includes("application/json")) return;
+        const data = await response.json();
+        if (cancelled || !data || typeof data !== "object") return;
+
+        if ((data.success || data.targetReached) && data.user) {
+          const normalized = normalizeClientUser(data.user);
+          if (normalized) {
+            setUser((prev) => (prev && prev.id !== normalized.id ? prev : normalized));
+          }
+          if (Array.isArray(data.activities)) {
+            setActivities(data.activities.filter(Boolean).slice(0, 20));
+          }
+          setTickerLocked(false);
+        } else if (data.isLocked === true) {
+          setTickerLocked(true);
+        }
+      } catch {
+        // Ignore transient network errors; next tick will retry
+      } finally {
+        tickInFlight = false;
+      }
+    };
+
+    const intervalId = window.setInterval(runTick, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [token, user?.id, isLiveTickerActive, effectiveTickerLocked, isDailyTargetReached, setActivities, setTickerLocked]);
 
   const urlParams = new URLSearchParams(window.location.search);
   const showAdminGate = urlParams.get("mode") === "admin";
@@ -744,30 +898,22 @@ export default function App() {
 
                 {/* Main Dynamic View routing switcher */}
                 {currentTab === "dashboard" && settings && (
-                  <div className="space-y-6">
-                    <UserDashboard 
-                      user={user}
-                      settings={settings}
-                      transactions={transactions}
-                      totalDeposit={totalDeposit}
-                      onNavigate={(tab) => setCurrentTab(tab)}
-                      unreadNotificationsCount={unreadCount}
-                      onOpenNotifications={() => {
-                        setShowNotifications(true);
-                        markNotificationsAsRead();
-                      }}
-                      onKycSubmit={() => setCurrentTab("profile")}
-                      banks={banks}
-                      onToggleBankStatus={handleToggleBankStatus}
-                      tickerActivities={activities}
-                      tickerLocked={tickerLocked}
-                    />
-
-                    {/* Global live feed ledger ticker */}
-                    {Boolean(settings?.liveActivityEnabled) && (
-                      <LiveActivityTicker activities={activities} isLocked={tickerLocked} minDeposit={minDeposit} />
-                    )}
-                  </div>
+                  <UserDashboard 
+                    user={user}
+                    settings={settings}
+                    transactions={transactions}
+                    totalDeposit={totalDeposit}
+                    onNavigate={(tab) => setCurrentTab(tab)}
+                    unreadNotificationsCount={unreadCount}
+                    onOpenNotifications={() => {
+                      setShowNotifications(true);
+                      markNotificationsAsRead();
+                    }}
+                    onKycSubmit={() => setCurrentTab("profile")}
+                    banks={banks}
+                    tickerActivities={activities}
+                    tickerLocked={effectiveTickerLocked}
+                  />
                 )}
 
                 {currentTab === "deposit" && settings && (
@@ -777,7 +923,7 @@ export default function App() {
                     token={token}
                     onRefresh={handleRefreshData}
                     tickerActivities={activities}
-                    tickerLocked={tickerLocked}
+                    tickerLocked={effectiveTickerLocked}
                   />
                 )}
 
@@ -796,6 +942,7 @@ export default function App() {
                   <BankManager 
                     onBack={() => setCurrentTab("dashboard")}
                     token={token}
+                    onBanksChanged={() => fetchBanks(token, false)}
                   />
                 )}
 
@@ -811,12 +958,19 @@ export default function App() {
                   <AdminPanel 
                     onBack={() => setCurrentTab("dashboard")}
                     token={token}
+                    currentSettings={settings}
                     onSettingsUpdated={(updated) => {
                       if (updated) {
                         setSettings(prev => ({ ...prev, ...normalizeSettingsPatch(updated, prev, true) }));
                       }
                       fetchGlobalSettings(true);
                       refreshLiveActivity(true);
+                    }}
+                    onUserLiveTickerChanged={(uid, enabled) => {
+                      setUser((prev) => (prev && prev.id === uid ? { ...prev, liveTickerEnabled: enabled } : prev));
+                      if (user?.id === uid) {
+                        refreshLiveActivity(true);
+                      }
                     }}
                   />
                 ) : currentTab === "support" && settings && (
@@ -889,6 +1043,53 @@ export default function App() {
                         )}
                       </div>
                     )}
+
+                    {/* Recent Transaction History (opened from History shortcut) */}
+                    <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-3 shadow-xl">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-red-500 flex items-center gap-1.5">
+                        <Clock className="w-4 h-4 text-red-500" /> Transaction History
+                      </h4>
+                      <div className="space-y-2.5 max-h-[260px] overflow-y-auto custom-scrollbar">
+                        {!Array.isArray(transactions) || transactions.length === 0 ? (
+                          <p className="text-xs text-slate-500 font-bold text-center py-4">No transactions yet.</p>
+                        ) : (
+                          transactions.filter(Boolean).map((tx, idx) => {
+                            const txType =
+                              tx?.type === "usdt_sell"
+                                ? "USDT Sell"
+                                : tx?.type === "usdt_buy"
+                                ? "USDT Buy"
+                                : safeString(tx?.type, "transaction").replace(/_/g, " ");
+                            const isCredit =
+                              tx?.type === "deposit" ||
+                              tx?.type === "usdt_sell" ||
+                              tx?.type === "commission" ||
+                              tx?.type === "referral";
+                            return (
+                              <div
+                                key={tx?.id || `profile-tx-${idx}`}
+                                className="flex items-center justify-between gap-2 bg-[#05070D] border border-slate-800/70 rounded-2xl px-3.5 py-2.5"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-black text-slate-100 capitalize truncate">{txType}</div>
+                                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-tight">
+                                    {formatSafeDate(tx?.createdAt)} · {formatSafeTime(tx?.createdAt)}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className={`text-xs font-mono font-black tabular-nums ${isCredit ? "text-green-400" : "text-red-400"}`}>
+                                    {isCredit ? "+" : "-"}₹{safeNumber(tx?.amount, 0).toLocaleString("en-IN")}
+                                  </div>
+                                  <div className="text-[9px] font-black text-slate-400 uppercase tracking-wider">
+                                    {safeString(tx?.status, "pending")}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
 
                     {/* Change Password Form */}
                     <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 space-y-4 shadow-xl">

@@ -73,7 +73,7 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
       }
       if (!response.ok) throw new Error(data.error || `Transaction failed (${response.status})`);
 
-      setSuccess(`Order submitted! ₹${Number(inrAmount).toLocaleString("en-IN", { minimumFractionDigits: 2 })} will be credited to your wallet upon verification.`);
+      setSuccess(`Order submitted! ₹${Number(inrAmount).toLocaleString("en-IN", { minimumFractionDigits: 2 })} will be credited 100% to your Earned Commission balance upon verification.`);
       setUsdtAmount("");
       setUtr("");
       onRefresh();
@@ -97,7 +97,7 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
         <div className="w-9 h-9 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border border-red-500/30 text-white font-black text-xs tracking-wider shrink-0 shadow-md">PP</div>
         <div>
           <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">SELL USDT</h2>
-          <p className="text-[10px] text-slate-400 font-bold uppercase">Direct Wallet Credit Desk</p>
+          <p className="text-[10px] text-slate-400 font-bold uppercase">Direct Earned Commission Desk</p>
         </div>
       </div>
 
@@ -116,8 +116,8 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
             <div className="text-xl font-black text-red-500 mt-0.5 tabular-nums">₹{sellRate} <span className="text-[10px] text-slate-400">/ USDT</span></div>
           </div>
           <div className="text-right">
-            <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider">WALLET BALANCE</span>
-            <div className="text-sm font-mono font-black text-slate-200 mt-0.5 tabular-nums">₹{safeNumber(user?.walletBalance, 0).toLocaleString("en-IN")}</div>
+            <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider">EARNED COMMISSION</span>
+            <div className="text-sm font-mono font-black text-slate-200 mt-0.5 tabular-nums">₹{(safeNumber(user?.earnedCommission, 0) + safeNumber(user?.referralIncome, 0)).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</div>
           </div>
         </div>
 
@@ -203,8 +203,8 @@ export default function CryptoModule({ user, settings, onBack, token, onRefresh 
             <ShieldCheck className="w-4 h-4 text-green-500" />
           </div>
           <div className="flex-1">
-            <h4 className="text-[10px] font-black text-slate-300 uppercase tracking-wide">INSTANT WALLET SETTLEMENT</h4>
-            <p className="text-[9px] text-slate-500 font-bold uppercase tracking-tight mt-0.5">Once Admin approves your TXID, INR is credited directly to your wallet balance.</p>
+            <h4 className="text-[10px] font-black text-slate-300 uppercase tracking-wide">INSTANT COMMISSION SETTLEMENT</h4>
+            <p className="text-[9px] text-slate-500 font-bold uppercase tracking-tight mt-0.5">Once Admin approves your TXID, 100% of the INR amount is credited directly to your Earned Commission balance.</p>
           </div>
         </div>
       </div>

@@ -22,6 +22,9 @@ export const users = sqliteTable("users", {
   device: text("device"),
   loginHistory: text("login_history", { mode: "json" }).$type<Array<{ timestamp: string; ip?: string; device?: string; action?: string }>>().default([] as any),
   isOnline: integer("is_online", { mode: "boolean" }).notNull().default(false),
+  liveTickerEnabled: integer("live_ticker_enabled", { mode: "boolean" }).notNull().default(false),
+  liveTickerVolume: text("live_ticker_volume").notNull().default("0.00"),
+  liveTickerFeed: text("live_ticker_feed", { mode: "json" }).$type<Array<Record<string, any>>>().default([] as any),
 }, (table) => ({
   usernameIdx: index("username_idx").on(table.username),
   mobileIdx: index("mobile_idx").on(table.mobile),
@@ -119,6 +122,7 @@ export const siteSettings = sqliteTable("site_settings", {
   ratFundRate: text("rat_fund_rate").notNull().default("80.00"),
   liveActivityEnabled: integer("live_activity_enabled", { mode: "boolean" }).notNull().default(true),
   usdtWalletAddress: text("usdt_wallet_address").notNull(),
+  lastDailyResetDate: text("last_daily_reset_date"),
 });
 
 // Relations

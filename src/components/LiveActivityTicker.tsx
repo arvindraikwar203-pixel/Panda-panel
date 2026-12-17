@@ -3,24 +3,22 @@ import React, { useEffect, useState } from "react";
 import { ArrowUpRight, ArrowDownLeft, Lock, Activity } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { resolveMinDeposit, safeNumber, safeString } from "../lib/safeFormat";
-
-interface LiveActivity {
-  id: string;
-  username: string;
-  type: "deposit" | "withdrawal";
-  amount: number;
-  status: string;
-  timeAgo: string;
-}
+import { LiveActivityItem } from "../types";
 
 interface LiveActivityTickerProps {
-  activities?: LiveActivity[];
+  activities?: LiveActivityItem[];
   isLocked?: boolean;
   minDeposit?: number;
+  isActive?: boolean;
 }
 
-export default function LiveActivityTicker({ activities: propsActivities, isLocked: propsIsLocked, minDeposit }: LiveActivityTickerProps) {
-  const [internalActivities, setInternalActivities] = useState<LiveActivity[]>([]);
+export default function LiveActivityTicker({
+  activities: propsActivities,
+  isLocked: propsIsLocked,
+  minDeposit,
+  isActive = false,
+}: LiveActivityTickerProps) {
+  const [internalActivities, setInternalActivities] = useState<LiveActivityItem[]>([]);
   const [isLocked, setIsLocked] = useState(true);
 
   const fetchLiveActivity = async () => {
@@ -57,7 +55,7 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
   const locked = propsIsLocked !== undefined ? propsIsLocked : isLocked;
   const safeMinDeposit = resolveMinDeposit(minDeposit);
 
-  if (!activities.length && !locked) return null;
+  if (!activities.length && !locked && !isActive) return null;
 
   return (
     <div className="space-y-3">
@@ -89,14 +87,24 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
           </div>
         ) : (
           <div className="divide-y divide-slate-800/50 max-h-[240px] min-h-[180px] overflow-y-auto custom-scrollbar">
-            <AnimatePresence mode="popLayout">
+            <AnimatePresence initial={false}>
               {activities.length === 0 ? (
-                <p className="text-xs text-slate-500 text-center py-8 font-bold">No recent live activity.</p>
+                <motion.p
+                  key="live-feed-empty"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="text-[11px] text-slate-400 text-center px-4 py-12 font-bold leading-relaxed"
+                >
+                  {isActive ? "Live feed active · Next transaction in a few seconds..." : "No recent live activity."}
+                </motion.p>
               ) : (
                 activities.map((activity, idx) => {
                   const isDeposit = activity?.type === "deposit";
                   const safeType = isDeposit ? "Deposit" : "Withdrawal";
+                  const safeMethod = safeString(activity?.method).trim() || safeType;
                   const safeAmount = safeNumber(activity?.amount, 0);
+                  const safeCommission = safeNumber(activity?.commission, 0);
                   return (
                     <motion.div
                       key={activity?.id || `live-${idx}`}
@@ -124,8 +132,8 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
                           <div className="text-[11px] font-black text-slate-200 truncate">
                             {safeString(activity?.username, "Member")}
                           </div>
-                          <div className="text-[9px] text-slate-500 font-bold uppercase tracking-tighter">
-                            {safeType} · <span className="text-green-400">Verified</span>
+                          <div className="text-[9px] text-slate-500 font-bold uppercase tracking-tighter truncate">
+                            {safeMethod} · <span className="text-green-400">Verified</span>
                           </div>
                         </div>
                       </div>
@@ -137,6 +145,11 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
                         >
                           {isDeposit ? "+" : "-"}₹{safeAmount.toLocaleString("en-IN")}
                         </div>
+                        {safeCommission > 0 && (
+                          <div className="text-[8px] text-emerald-400 font-mono font-bold tabular-nums">
+                            +₹{safeCommission.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (6%)
+                          </div>
+                        )}
                         <div className="text-[9px] text-slate-500 font-mono">
                           {safeString(activity?.timeAgo, "Just now")}
                         </div>

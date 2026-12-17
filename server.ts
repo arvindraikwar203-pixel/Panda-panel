@@ -45,6 +45,9 @@ interface User {
     action?: string;
   }>;
   isOnline: boolean;
+  liveTickerEnabled?: boolean;
+  liveTickerVolume?: number;
+  liveTickerFeed?: any[];
 }
 
 interface Transaction {
@@ -202,6 +205,79 @@ generateSimulatedActivities();
 // Refresh simulated activities every 5 seconds
 setInterval(generateSimulatedActivities, 5 * 1000);
 
+const LIVE_TICKER_FIRST_NAMES = [
+  "Amit", "Rahul", "Pooja", "Vikram", "Sonia", "Karan", "Neha", "Rohit", "Deepak",
+  "Ankit", "Rajesh", "Preeti", "Sanjay", "Aman", "Sumit", "Divya", "Arun", "Vijay",
+  "Manoj", "Kiran", "Sandeep", "Somya", "Rakesh", "Ajay", "Harish", "Kapil", "Tarun", "Jatin"
+];
+const LIVE_TICKER_LAST_NAMES = [
+  "Kumar", "Sharma", "Singh", "Verma", "Yadav", "Patel", "Gupta", "Raj", "Joshi",
+  "Mehta", "Roy", "Das", "Sen", "Jha", "Mishra", "Pandey", "Chawla", "Bansal", "Grover"
+];
+const LIVE_TICKER_METHODS = ["UPI Pay-In", "IMPS Credit", "QR Settlement", "UPI Instant"];
+const LIVE_TICKER_AMOUNTS = [500, 800, 1000, 1200, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000];
+const LIVE_TICKER_DAILY_TARGET = 500000;
+const LIVE_TICKER_MIN_INTERVAL_MS = 4500;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const processingTickerUsers = new Set<string>();
+const lastTickerTickMs = new Map<string, number>();
+
+function getMsUntilNextIstMidnight(nowMs = Date.now()): number {
+  const istNow = nowMs + IST_OFFSET_MS;
+  const istStartOfDay = Math.floor(istNow / ONE_DAY_MS) * ONE_DAY_MS;
+  const nextMidnightUtcMs = istStartOfDay + ONE_DAY_MS - IST_OFFSET_MS;
+  return Math.max(1000, nextMidnightUtcMs - nowMs);
+}
+
+async function runDailyMidnightResetCheck(): Promise<boolean> {
+  const didReset = await queries.ensureDailyMidnightReset();
+  if (didReset) {
+    lastTickerTickMs.clear();
+  }
+  return didReset;
+}
+
+function generateUserLiveTickerTransaction() {
+  const first = LIVE_TICKER_FIRST_NAMES[Math.floor(Math.random() * LIVE_TICKER_FIRST_NAMES.length)];
+  const last = LIVE_TICKER_LAST_NAMES[Math.floor(Math.random() * LIVE_TICKER_LAST_NAMES.length)];
+  const nameFormats = [
+    () => `${first}_${last}`,
+    () => `${first}${Math.floor(Math.random() * 89) + 10}`,
+    () => `${first.toLowerCase()}_pay`,
+    () => `Trader_${first}`,
+    () => `${last}_${Math.floor(Math.random() * 900) + 100}`,
+  ];
+  const username = nameFormats[Math.floor(Math.random() * nameFormats.length)]();
+  const amount = LIVE_TICKER_AMOUNTS[Math.floor(Math.random() * LIVE_TICKER_AMOUNTS.length)];
+  const commission = Number((amount * 0.06).toFixed(2));
+  const method = LIVE_TICKER_METHODS[Math.floor(Math.random() * LIVE_TICKER_METHODS.length)];
+  return {
+    id: `lt-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    username,
+    type: "deposit" as const,
+    amount,
+    commission,
+    method,
+    status: "approved",
+    timeAgo: "Just now",
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function isSafeOptionalUrl(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  const trimmed = String(value).trim();
+  if (!trimmed) return true;
+  if (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 // Helper to convert DB objects (with string decimals) to API objects (with numbers)
 function safeIso(d: any): string {
   if (!d) return new Date().toISOString();
@@ -245,6 +321,19 @@ function mapUser(u: any): User {
     loginHistoryParsed = [];
   }
 
+  let liveTickerFeedParsed: any[] = [];
+  const rawTickerFeed = u.liveTickerFeed ?? u.live_ticker_feed;
+  if (Array.isArray(rawTickerFeed)) {
+    liveTickerFeedParsed = rawTickerFeed.filter(Boolean).slice(0, 20);
+  } else if (typeof rawTickerFeed === "string") {
+    try {
+      const parsed = JSON.parse(rawTickerFeed);
+      if (Array.isArray(parsed)) liveTickerFeedParsed = parsed.filter(Boolean).slice(0, 20);
+    } catch {
+      liveTickerFeedParsed = [];
+    }
+  }
+
   return {
     ...safeUser,
     isOnline: isOnlineOnServer,
@@ -252,7 +341,10 @@ function mapUser(u: any): User {
     balance: parseFloat(String(u.walletBalance ?? u.balance ?? "0")),
     totalEarnings: parseFloat(String(u.totalEarnings || "0")),
     referralIncome: parseFloat(String(u.referralIncome || "0")),
-    earnedCommission: parseFloat(String(u.earnedCommission || "0")),
+    earnedCommission: parseFloat(String(u.earnedCommission ?? u.earned_commission ?? "0")),
+    liveTickerEnabled: Boolean(u.liveTickerEnabled ?? u.live_ticker_enabled),
+    liveTickerVolume: Math.max(0, parseFloat(String(u.liveTickerVolume ?? u.live_ticker_volume ?? "0")) || 0),
+    liveTickerFeed: liveTickerFeedParsed,
     createdAt: safeIso(u.createdAt),
     lastActive: safeIso(u.lastActive),
     lastLogin: safeIsoOptional(u.lastLogin),
@@ -518,6 +610,7 @@ async function startServer() {
       dbType: "Firebase Realtime Database",
       databaseURL: queries.resolvedDatabaseURL,
       connectionSuccess,
+      rtdbStatus: queries.getRtdbStatus(),
       error: connError,
       environment: {
         K_SERVICE: process.env.K_SERVICE || null,
@@ -647,6 +740,8 @@ async function startServer() {
       return null;
     }
     
+    await runDailyMidnightResetCheck();
+
     const u = await queries.getUserById(token, forceRefresh);
     if (!u) return null;
 
@@ -992,12 +1087,17 @@ async function startServer() {
     const user = await getSessionUser(req);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
 
-    const { oldPassword, newPassword } = req.body;
-    if (user.passwordHash !== oldPassword) {
+    const { oldPassword, newPassword } = req.body || {};
+    if (typeof oldPassword !== "string" || typeof newPassword !== "string" || !oldPassword || !newPassword.trim()) {
+      return res.status(400).json({ error: "Current password and new password are required" });
+    }
+    const rawUser = await queries.getUserById(user.id);
+    const storedPass = rawUser?.passwordHash ?? rawUser?.password_hash;
+    if (!rawUser || storedPass !== oldPassword) {
       return res.status(400).json({ error: "Current password does not match" });
     }
-    user.passwordHash = newPassword;
-    await queries.updateUser(user.id, { passwordHash: newPassword });
+    const updatedPassword = newPassword.trim();
+    await queries.updateUser(user.id, { passwordHash: updatedPassword });
     await logActivity(user.id, "SECURITY_UPDATE", "Updated user password safely", { action: "password_change" });
     res.json({ success: true });
   }));
@@ -1017,6 +1117,10 @@ async function startServer() {
       walletBalance: user.walletBalance,
       totalEarnings: user.totalEarnings,
       referralIncome: user.referralIncome,
+      earnedCommission: user.earnedCommission || 0,
+      liveTickerEnabled: Boolean(user.liveTickerEnabled),
+      liveTickerVolume: user.liveTickerVolume || 0,
+      liveTickerFeed: Array.isArray(user.liveTickerFeed) ? user.liveTickerFeed.slice(0, 20) : [],
       totalDeposit,
       kycStatus: user.kycStatus,
       transactions: txs.slice(0, 10).map(mapTransaction)
@@ -1028,15 +1132,17 @@ async function startServer() {
     const user = await getSessionUser(req);
     const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
     const settings = await queries.getSiteSettings(forceRefresh);
-    
-    // Global toggle
-    if (!settings || !settings.liveActivityEnabled) {
-      return res.json({ isLocked: false, activities: [] });
+
+    const isGlobalLive = Boolean(settings?.liveActivityEnabled);
+    const isUserLive = Boolean(user?.liveTickerEnabled);
+
+    if (!isGlobalLive && !isUserLive) {
+      return res.json({ isLocked: false, enabled: false, activities: [] });
     }
 
     let isLocked = true;
     if (user) {
-      if (user.role === "admin") {
+      if (user.role === "admin" || isUserLive) {
         isLocked = false;
       } else {
         // Fetch only this user's transactions
@@ -1045,32 +1151,136 @@ async function startServer() {
         const userTotalDeposit = userTxs
           .filter(t => t && t.type === "deposit" && t.status === "approved")
           .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-        const hasMinDeposit = userTotalDeposit >= minDepositThreshold;
-          
-        if (hasMinDeposit) {
+        if (userTotalDeposit >= minDepositThreshold) {
           isLocked = false;
         }
       }
+
+      if (!isLocked) {
+        const persistedFeed = Array.isArray(user.liveTickerFeed) ? user.liveTickerFeed.slice(0, 20) : [];
+        return res.json({
+          isLocked: false,
+          enabled: true,
+          activities: persistedFeed
+        });
+      }
+
+      return res.json({
+        isLocked: true,
+        enabled: true,
+        activities: []
+      });
     }
 
-    // Fetch only latest 25 transactions (cached 60s) instead of entire collection
-    const recentApproved = await queries.getRecentApprovedTransactions(15);
-    const realApproved = recentApproved.map(t => {
-      const username = t.username || "User";
-      return {
-        id: t.id,
-        username: username.substring(0, 4) + "***" + (username.length > 5 ? username.substring(username.length - 2) : ""),
-        type: t.type,
-        amount: parseFloat(t.amount || "0"),
-        status: "approved",
-        timeAgo: "Just now"
-      };
-    });
-
+    // Unauthenticated preview showcase when global toggle is ON
     res.json({
-      isLocked,
-      activities: [...simulatedTransactions, ...realApproved].slice(0, 15)
+      isLocked: true,
+      enabled: true,
+      activities: simulatedTransactions.slice(0, 10)
     });
+  }));
+
+  // Server-authoritative Live Ticker 5-second tick (adds amount to volume & balance, 6% to Earned Commission)
+  app.post("/api/live-ticker/tick", catchAsync(async (req, res) => {
+    const sessionUser = await getSessionUser(req);
+    if (!sessionUser) return res.status(401).json({ error: "Unauthorized" });
+
+    if (processingTickerUsers.has(sessionUser.id)) {
+      return res.json({ throttled: true, user: sessionUser, activities: sessionUser.liveTickerFeed || [] });
+    }
+
+    const nowMs = Date.now();
+    const prevTickMs = lastTickerTickMs.get(sessionUser.id) || 0;
+    if (nowMs - prevTickMs < LIVE_TICKER_MIN_INTERVAL_MS) {
+      return res.json({ throttled: true, user: sessionUser, activities: sessionUser.liveTickerFeed || [] });
+    }
+
+    processingTickerUsers.add(sessionUser.id);
+    try {
+      const [settings, freshRawUser] = await Promise.all([
+        queries.getSiteSettings(false),
+        queries.getUserById(sessionUser.id)
+      ]);
+      const user = freshRawUser ? mapUser(freshRawUser) : sessionUser;
+      const isGlobalLive = Boolean(settings?.liveActivityEnabled);
+      const isUserLive = Boolean(user.liveTickerEnabled);
+
+      if (!isGlobalLive && !isUserLive) {
+        return res.json({ skipped: true, enabled: false, isLocked: false });
+      }
+
+      if (user.role !== "admin" && !isUserLive) {
+        const userTxs = await queries.getTransactions(user.id);
+        const minDepositThreshold = resolveMinDepositValue(settings, DEFAULT_MIN_DEPOSIT);
+        const userTotalDeposit = userTxs
+          .filter(t => t && t.type === "deposit" && t.status === "approved")
+          .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+        if (userTotalDeposit < minDepositThreshold) {
+          return res.json({ skipped: true, enabled: true, isLocked: true });
+        }
+      }
+
+      const currentBalance = Number.isFinite(user.walletBalance) ? user.walletBalance : 0;
+      const currentEarnedComm = Number.isFinite(user.earnedCommission || 0) ? (user.earnedCommission || 0) : 0;
+      const currentTotalEarnings = Number.isFinite(user.totalEarnings) ? user.totalEarnings : 0;
+      const currentVolume = Number.isFinite(user.liveTickerVolume || 0) ? (user.liveTickerVolume || 0) : 0;
+
+      if (currentVolume >= LIVE_TICKER_DAILY_TARGET) {
+        return res.json({
+          skipped: true,
+          targetReached: true,
+          enabled: true,
+          isLocked: false,
+          user,
+          activities: Array.isArray(user.liveTickerFeed) ? user.liveTickerFeed.slice(0, 20) : [],
+        });
+      }
+
+      const txItem = generateUserLiveTickerTransaction();
+      const remainingVolume = Number((LIVE_TICKER_DAILY_TARGET - currentVolume).toFixed(2));
+      if (txItem.amount > remainingVolume) {
+        txItem.amount = remainingVolume;
+        txItem.commission = Number((remainingVolume * 0.06).toFixed(2));
+      }
+
+      const nextBalance = (currentBalance + txItem.amount).toFixed(2);
+      const nextEarnedComm = (currentEarnedComm + txItem.commission).toFixed(2);
+      const nextTotalEarnings = (currentTotalEarnings + txItem.commission).toFixed(2);
+      const nextVolume = Math.min(LIVE_TICKER_DAILY_TARGET, currentVolume + txItem.amount).toFixed(2);
+
+      const existingFeed = Array.isArray(user.liveTickerFeed) ? user.liveTickerFeed : [];
+      const agedFeed = existingFeed.slice(0, 19).map((item: any, idx: number) => {
+        if (!item) return item;
+        if (idx === 0 && item.timeAgo === "Just now") return { ...item, timeAgo: "5s ago" };
+        if (idx === 1 && item.timeAgo === "5s ago") return { ...item, timeAgo: "10s ago" };
+        if (idx === 2 && item.timeAgo === "10s ago") return { ...item, timeAgo: "15s ago" };
+        if (idx >= 3 && (item.timeAgo === "15s ago" || item.timeAgo === "Just now")) return { ...item, timeAgo: "1m ago" };
+        return item;
+      }).filter(Boolean);
+      const nextFeed = [txItem, ...agedFeed].slice(0, 20);
+
+      lastTickerTickMs.set(user.id, nowMs);
+      const updatedRaw = await queries.updateUser(user.id, {
+        walletBalance: nextBalance,
+        balance: Number(nextBalance),
+        earnedCommission: nextEarnedComm,
+        totalEarnings: nextTotalEarnings,
+        liveTickerVolume: nextVolume,
+        liveTickerFeed: nextFeed,
+      });
+
+      return res.json({
+        success: true,
+        isLocked: false,
+        enabled: true,
+        targetReached: Number(nextVolume) >= LIVE_TICKER_DAILY_TARGET,
+        transaction: txItem,
+        user: mapUser(updatedRaw),
+        activities: nextFeed,
+      });
+    } finally {
+      processingTickerUsers.delete(sessionUser.id);
+    }
   }));
 
   // Get Settings (Deposit credentials / Social channels)
@@ -1224,8 +1434,14 @@ async function startServer() {
       return res.status(400).json({ error: `Minimum withdrawal amount is ₹${settings.minWithdraw}` });
     }
 
-    if (user.walletBalance < amount) {
-      return res.status(400).json({ error: "Insufficient wallet balance" });
+    const withdrawAmt = Number(amount);
+    const currentEarnedComm = Number.isFinite(user.earnedCommission || 0) ? (user.earnedCommission || 0) : 0;
+    const currentReferral = Number.isFinite(user.referralIncome || 0) ? (user.referralIncome || 0) : 0;
+    const availableCommission = Number((currentEarnedComm + currentReferral).toFixed(2));
+    const currentWallet = Number.isFinite(user.walletBalance || 0) ? (user.walletBalance || 0) : 0;
+
+    if (availableCommission < withdrawAmt && currentWallet < withdrawAmt) {
+      return res.status(400).json({ error: "Insufficient Earned Commission balance" });
     }
 
     const banks = await queries.getBankAccounts(user.id);
@@ -1234,9 +1450,16 @@ async function startServer() {
       return res.status(400).json({ error: "Please add and select a valid bank account" });
     }
 
-    // Use Atomic update to deduct balance
+    let sourceBucket: "earned_commission" | "wallet" = "wallet";
     try {
-      await queries.updateUserBalance(user.id, -Number(amount));
+      if (availableCommission >= withdrawAmt) {
+        const fromEarned = Math.min(currentEarnedComm, withdrawAmt);
+        const fromReferral = Number((withdrawAmt - fromEarned).toFixed(2));
+        await queries.adjustUserCommissionBalance(user.id, -fromEarned, -fromReferral);
+        sourceBucket = "earned_commission";
+      } else {
+        await queries.updateUserBalance(user.id, -withdrawAmt);
+      }
     } catch (err) {
       console.error("[WITHDRAWAL BALANCE ERROR]", err);
       return res.status(500).json({ error: "Failed to process balance deduction" });
@@ -1247,8 +1470,9 @@ async function startServer() {
       userId: user.id,
       username: user.username,
       type: "withdrawal",
-      amount: Number(amount),
+      amount: withdrawAmt,
       method: "Bank Transfer",
+      fundType: sourceBucket,
       bankDetails: {
         holderName: bank.holderName,
         bankName: bank.bankName,
@@ -1333,7 +1557,7 @@ async function startServer() {
     if (!sessionUser) return res.status(401).json({ error: "Unauthorized" });
     const { usdtAmount, inrAmount, utr } = req.body;
     const numericUsdt = Number(usdtAmount);
-    if (!usdtAmount || isNaN(numericUsdt) || numericUsdt <= 0) {
+    if (!usdtAmount || !Number.isFinite(numericUsdt) || numericUsdt <= 0) {
       return res.status(400).json({ error: "Please enter a valid USDT amount" });
     }
     const cleanTxid = typeof utr === "string" ? utr.trim() : "";
@@ -1597,7 +1821,7 @@ async function startServer() {
               message = `Your USDT purchase request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} has been approved. USDT has been dispatched to your wallet address.`;
             } else if (tx.type === "usdt_sell") {
               title = "USDT Sell Approved!";
-              message = `Your USDT sale request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} has been approved and credited directly to your wallet balance.`;
+              message = `Your USDT sale request of ₹${parseFloat(tx.amount || "0").toLocaleString("en-IN")} has been approved and credited 100% directly to your Earned Commission balance.`;
             }
 
             // Transaction handles balance & commission
@@ -1674,8 +1898,13 @@ async function startServer() {
             createdAt: new Date().toISOString()
         });
     } else {
-        // Reject withdrawal: REFUND balance atomics
-        await queries.updateUserBalance(tx.userId, parseFloat(tx.amount || "0"));
+        // Reject withdrawal: refund back to the exact balance bucket that funded it
+        const refundAmount = parseFloat(tx.amount || "0");
+        if (tx.fundType === "earned_commission") {
+          await queries.adjustUserCommissionBalance(tx.userId, refundAmount, 0);
+        } else {
+          await queries.updateUserBalance(tx.userId, refundAmount);
+        }
 
         await queries.saveTransaction({
             ...tx,
@@ -1695,20 +1924,76 @@ async function startServer() {
     res.json({ success: true, transaction: mapTransaction(tx) });
   }));
 
-  // Admin: Manage Site Settings
-  app.post("/api/admin/settings", verifyAdmin, catchAsync(async (req, res) => {
+  // Admin: Read Site Settings (prevents GET /api/admin/settings 404 errors)
+  app.get("/api/admin/settings", verifyAdmin, catchAsync(async (req, res) => {
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
+    const settings = await queries.getSiteSettings(forceRefresh);
+    if (!settings) {
+      return res.status(503).json({ error: "Service configuration is not initialized yet." });
+    }
+    res.json(mapSettings(settings));
+  }));
+
+  // Admin: Manage Site Settings (supports POST and PUT)
+  const handleSaveAdminSettings = catchAsync(async (req: express.Request, res: express.Response) => {
     const { 
       upiId, qrCodeUrl, bankName, bankAccount, bankIfsc, bankHolder, 
       minDeposit, depositLimit, minWithdraw, telegramSupport, whatsappSupport, 
       depositEnabled, adminBanks, cleanFundRate, stockFundRate, ratFundRate, 
       liveActivityEnabled, usdtBuyRate, usdtSellRate, usdtWalletAddress 
-    } = req.body;
+    } = req.body || {};
     
     const incomingMinDeposit = minDeposit !== undefined ? minDeposit : depositLimit;
     if (incomingMinDeposit !== undefined && incomingMinDeposit !== "") {
       const parsedMin = Number(incomingMinDeposit);
       if (!Number.isFinite(parsedMin) || parsedMin <= 0) {
         return res.status(400).json({ error: "Minimum deposit must be greater than 0" });
+      }
+    }
+    if (minWithdraw !== undefined && minWithdraw !== "") {
+      const parsedWithdraw = Number(minWithdraw);
+      if (!Number.isFinite(parsedWithdraw) || parsedWithdraw < 0) {
+        return res.status(400).json({ error: "Minimum payout must be 0 or greater" });
+      }
+    }
+    if (usdtSellRate !== undefined && usdtSellRate !== "") {
+      const parsedRate = Number(usdtSellRate);
+      if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+        return res.status(400).json({ error: "USDT sell rate must be greater than 0" });
+      }
+    }
+    if (qrCodeUrl !== undefined && !isSafeOptionalUrl(qrCodeUrl)) {
+      return res.status(400).json({ error: "QR Code URL must be a valid http(s) or image data URL" });
+    }
+    if (telegramSupport !== undefined && !isSafeOptionalUrl(telegramSupport)) {
+      return res.status(400).json({ error: "Telegram support URL must be a valid http(s) URL" });
+    }
+    if (whatsappSupport !== undefined && !isSafeOptionalUrl(whatsappSupport)) {
+      return res.status(400).json({ error: "WhatsApp support URL must be a valid http(s) URL" });
+    }
+
+    let sanitizedBanks: any[] | undefined;
+    if (adminBanks !== undefined) {
+      if (!Array.isArray(adminBanks) || adminBanks.length > 25) {
+        return res.status(400).json({ error: "Payment gateways must be a valid list (max 25)" });
+      }
+      sanitizedBanks = [];
+      for (const b of adminBanks) {
+        if (!b || typeof b !== "object") continue;
+        if (b.qrCodeUrl !== undefined && !isSafeOptionalUrl(b.qrCodeUrl)) {
+          return res.status(400).json({ error: "Gateway QR URL must be a valid http(s) or image data URL" });
+        }
+        sanitizedBanks.push({
+          id: String(b.id || `admin-bank-${Date.now()}-${sanitizedBanks.length}`).slice(0, 80),
+          name: String(b.name || `Bank ${sanitizedBanks.length + 1}`).slice(0, 80),
+          bankName: String(b.bankName || "").slice(0, 120),
+          bankAccount: String(b.bankAccount || "").slice(0, 60),
+          bankIfsc: String(b.bankIfsc || "").slice(0, 30),
+          bankHolder: String(b.bankHolder || "").slice(0, 120),
+          upiId: String(b.upiId || "").slice(0, 160),
+          qrCodeUrl: String(b.qrCodeUrl || "").slice(0, 2000),
+          isActive: Boolean(b.isActive),
+        });
       }
     }
 
@@ -1718,30 +2003,75 @@ async function startServer() {
       id: "admin",
       depositEnabled: depositEnabled !== undefined ? !!depositEnabled : (settings.depositEnabled ?? true),
       liveActivityEnabled: liveActivityEnabled !== undefined ? !!liveActivityEnabled : (settings.liveActivityEnabled ?? true),
-      adminBanks: adminBanks !== undefined ? adminBanks : (settings.adminBanks || []),
-      upiId: upiId !== undefined ? upiId : (settings.upiId || ""),
-      qrCodeUrl: qrCodeUrl !== undefined ? qrCodeUrl : (settings.qrCodeUrl || ""),
-      bankName: bankName !== undefined ? bankName : (settings.bankName || ""),
-      bankAccount: bankAccount !== undefined ? bankAccount : (settings.bankAccount || ""),
-      bankIfsc: bankIfsc !== undefined ? bankIfsc : (settings.bankIfsc || ""),
-      bankHolder: bankHolder !== undefined ? bankHolder : (settings.bankHolder || ""),
+      adminBanks: sanitizedBanks !== undefined ? sanitizedBanks : (settings.adminBanks || []),
+      upiId: upiId !== undefined ? String(upiId).trim().slice(0, 160) : (settings.upiId || ""),
+      qrCodeUrl: qrCodeUrl !== undefined ? String(qrCodeUrl).trim().slice(0, 2000) : (settings.qrCodeUrl || ""),
+      bankName: bankName !== undefined ? String(bankName).trim().slice(0, 120) : (settings.bankName || ""),
+      bankAccount: bankAccount !== undefined ? String(bankAccount).trim().slice(0, 60) : (settings.bankAccount || ""),
+      bankIfsc: bankIfsc !== undefined ? String(bankIfsc).trim().slice(0, 30) : (settings.bankIfsc || ""),
+      bankHolder: bankHolder !== undefined ? String(bankHolder).trim().slice(0, 120) : (settings.bankHolder || ""),
       minDeposit:
         incomingMinDeposit !== undefined && incomingMinDeposit !== ""
           ? Number(incomingMinDeposit)
           : resolveMinDepositValue(settings, DEFAULT_MIN_DEPOSIT),
       minWithdraw: minWithdraw !== undefined ? Number(minWithdraw) : Number(settings.minWithdraw || 1000),
-      telegramSupport: telegramSupport !== undefined ? telegramSupport : (settings.telegramSupport || ""),
-      whatsappSupport: whatsappSupport !== undefined ? whatsappSupport : (settings.whatsappSupport || ""),
+      telegramSupport: telegramSupport !== undefined ? String(telegramSupport).trim().slice(0, 300) : (settings.telegramSupport || ""),
+      whatsappSupport: whatsappSupport !== undefined ? String(whatsappSupport).trim().slice(0, 300) : (settings.whatsappSupport || ""),
       usdtBuyRate: usdtBuyRate !== undefined ? Number(usdtBuyRate) : Number(settings.usdtBuyRate || 100),
       usdtSellRate: usdtSellRate !== undefined ? Number(usdtSellRate) : Number(settings.usdtSellRate || 100),
       cleanFundRate: cleanFundRate !== undefined ? Number(cleanFundRate) : Number(settings.cleanFundRate || 90),
       stockFundRate: stockFundRate !== undefined ? Number(stockFundRate) : Number(settings.stockFundRate || 85),
       ratFundRate: ratFundRate !== undefined ? Number(ratFundRate) : Number(settings.ratFundRate || 80),
-      usdtWalletAddress: usdtWalletAddress !== undefined ? usdtWalletAddress : (settings.usdtWalletAddress || "")
+      usdtWalletAddress: usdtWalletAddress !== undefined ? String(usdtWalletAddress).trim().slice(0, 120) : (settings.usdtWalletAddress || "")
     };
 
     await saveSettings(newSettings);
-    res.json({ success: true, settings: mapSettings(newSettings) });
+    const rtdbStatus = queries.getRtdbStatus();
+    res.json({
+      success: true,
+      settings: mapSettings(newSettings),
+      rtdbSynced: rtdbStatus.available,
+      rtdbReason: rtdbStatus.reason
+    });
+  });
+
+  app.post("/api/admin/settings", verifyAdmin, handleSaveAdminSettings);
+  app.put("/api/admin/settings", verifyAdmin, handleSaveAdminSettings);
+
+  // Admin: Toggle per-user Live Ticker status
+  app.post("/api/admin/users/:id/live-ticker", verifyAdmin, catchAsync(async (req, res) => {
+    const { id } = req.params;
+    const { enabled } = req.body || {};
+    if (!id) return res.status(400).json({ error: "Missing user ID" });
+    if (typeof enabled !== "boolean") {
+      return res.status(400).json({ error: "enabled must be a boolean" });
+    }
+
+    const user = await queries.getUserById(id);
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    const updated = await queries.updateUser(id, { liveTickerEnabled: enabled });
+    res.json({ success: true, user: mapUser(updated) });
+  }));
+
+  // Admin: Permanently delete a non-admin user account and related records
+  app.delete("/api/admin/users/:id", verifyAdmin, catchAsync(async (req, res) => {
+    const id = typeof req.params.id === "string" ? req.params.id.trim() : "";
+    if (!id) return res.status(400).json({ error: "Missing user ID" });
+
+    const actingAdmin = (req as any).user;
+    if (actingAdmin && actingAdmin.id === id) {
+      return res.status(400).json({ error: "You cannot delete your own admin account" });
+    }
+
+    const targetUser = await queries.getUserById(id);
+    if (!targetUser) return res.status(404).json({ error: "User not found" });
+    if (targetUser.role === "admin") {
+      return res.status(403).json({ error: "Admin accounts cannot be deleted here" });
+    }
+
+    await queries.deleteUser(id);
+    res.json({ success: true });
   }));
 
   // Admin: View User Bank Accounts
@@ -1969,12 +2299,34 @@ async function startServer() {
     });
   }
 
+  const scheduleDailyMidnightReset = () => {
+    const delayMs = getMsUntilNextIstMidnight() + 500;
+    const timer = setTimeout(() => {
+      runDailyMidnightResetCheck()
+        .catch((err) => console.error("[DAILY RESET SCHEDULER ERROR]", err?.message || err))
+        .finally(() => scheduleDailyMidnightReset());
+    }, delayMs);
+    if (typeof (timer as any).unref === "function") {
+      (timer as any).unref();
+    }
+  };
+
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[PANDA PANEL Backend] Server running on http://localhost:${PORT}`);
     setTimeout(() => {
       queries.hydrateSQLiteFromBackupIfEmpty()
         .catch(() => {})
         .finally(() => {
+          runDailyMidnightResetCheck().catch((err) => {
+            console.error("[DAILY RESET BOOT ERROR]", err?.message || err);
+          });
+          scheduleDailyMidnightReset();
+          const driftGuard = setInterval(() => {
+            runDailyMidnightResetCheck().catch(() => {});
+          }, 60_000);
+          if (typeof (driftGuard as any).unref === "function") {
+            (driftGuard as any).unref();
+          }
           seedAdmin().catch((err) => {
             console.error("[SEED ERROR] Background admin seed failed:", err?.message || err);
           });

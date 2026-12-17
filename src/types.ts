@@ -1,3 +1,15 @@
+export interface LiveActivityItem {
+  id: string;
+  username: string;
+  type: "deposit" | "withdrawal";
+  amount: number;
+  commission?: number;
+  method?: string;
+  status: string;
+  timeAgo: string;
+  createdAt?: string;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -24,6 +36,9 @@ export interface User {
     action?: string;
   }>;
   isOnline?: boolean;
+  liveTickerEnabled?: boolean;
+  liveTickerVolume?: number;
+  liveTickerFeed?: LiveActivityItem[];
   passwordHash?: string;
 }
 

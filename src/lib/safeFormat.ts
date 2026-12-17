@@ -111,6 +111,53 @@ export function safeNumber(value: unknown, fallback = 0): number {
 }
 
 export const DEFAULT_MIN_DEPOSIT = 3000;
+export const LIVE_TICKER_TARGET = 500000;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Returns the current calendar date string (YYYY-MM-DD) in India Standard Time (Asia/Kolkata, UTC+05:30). */
+export function getIstDateKey(nowMs: number = Date.now()): string {
+  const safeMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(safeMs));
+  } catch {
+    return new Date(safeMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+  }
+}
+
+/** Returns milliseconds remaining until the next 12:00 AM IST midnight (minimum 1000ms). */
+export function getMsUntilNextIstMidnight(nowMs: number = Date.now()): number {
+  const safeMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const istNow = safeMs + IST_OFFSET_MS;
+  const istStartOfDay = Math.floor(istNow / ONE_DAY_MS) * ONE_DAY_MS;
+  const nextMidnightUtcMs = istStartOfDay + ONE_DAY_MS - IST_OFFSET_MS;
+  return Math.max(1000, nextMidnightUtcMs - safeMs);
+}
+
+export function isSafeHttpUrl(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  const trimmed = String(value).trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeOptionalUrl(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  const trimmed = String(value).trim();
+  if (!trimmed) return true;
+  if (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(trimmed)) return true;
+  return isSafeHttpUrl(trimmed);
+}
 
 export function resolveMinDeposit(settingsOrValue: any, fallback = DEFAULT_MIN_DEPOSIT): number {
   const raw =
@@ -203,6 +250,19 @@ export function normalizeClientUser(raw: any): User | null {
       ? kycRaw
       : "Not Submitted";
 
+  let tickerFeed: any[] = [];
+  const rawFeed = raw.liveTickerFeed ?? raw.live_ticker_feed;
+  if (Array.isArray(rawFeed)) {
+    tickerFeed = rawFeed.filter(Boolean).slice(0, 20);
+  } else if (typeof rawFeed === "string") {
+    try {
+      const parsed = JSON.parse(rawFeed);
+      if (Array.isArray(parsed)) tickerFeed = parsed.filter(Boolean).slice(0, 20);
+    } catch {
+      tickerFeed = [];
+    }
+  }
+
   return {
     ...raw,
     id: safeString(raw.id),
@@ -214,6 +274,7 @@ export function normalizeClientUser(raw: any): User | null {
     walletBalance: safeNumber(raw.walletBalance, 0),
     totalEarnings: safeNumber(raw.totalEarnings, 0),
     referralIncome: safeNumber(raw.referralIncome, 0),
+    earnedCommission: safeNumber(raw.earnedCommission ?? raw.earned_commission, 0),
     kycStatus,
     role: raw.role === "admin" ? "admin" : "user",
     createdAt: safeString(raw.createdAt, new Date().toISOString()),
@@ -223,5 +284,8 @@ export function normalizeClientUser(raw: any): User | null {
     device: safeString(raw.device, ""),
     loginHistory: history,
     isOnline: Boolean(raw.isOnline),
+    liveTickerEnabled: Boolean(raw.liveTickerEnabled ?? raw.live_ticker_enabled),
+    liveTickerVolume: Math.max(0, safeNumber(raw.liveTickerVolume ?? raw.live_ticker_volume, 0)),
+    liveTickerFeed: tickerFeed,
   };
 }

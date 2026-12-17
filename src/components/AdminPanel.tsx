@@ -1,9 +1,19 @@
 import { apiFetch } from "../lib/api";
 import {
+  rtdb,
+  ref,
+  get,
+  update,
+  isRtdbClientReady,
+  withRtdbClientTimeout,
+} from "../lib/firebase";
+import {
   formatSafeDate,
   formatSafeTime,
   formatSafeDateTime,
   getSafeTimestamp,
+  isSafeOptionalUrl,
+  LIVE_TICKER_TARGET,
   resolvePresenceOnline,
   resolveLastActive,
   resolveMinDeposit,
@@ -12,7 +22,7 @@ import {
   safeNumber,
   safeString,
 } from "../lib/safeFormat";
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { 
   ArrowLeft, Shield, Users, ArrowDownCircle, ArrowUpCircle, MessageSquare, 
   Settings, Send, Check, X, FileSpreadsheet, Landmark, Trophy, RefreshCw,
@@ -23,7 +33,9 @@ import { Transaction, User, SupportTicket, SiteSettings } from "../types";
 interface AdminPanelProps {
   onBack: () => void;
   token: string;
+  currentSettings?: SiteSettings;
   onSettingsUpdated?: (settings?: SiteSettings) => void;
+  onUserLiveTickerChanged?: (userId: string, enabled: boolean) => void;
 }
 
 const CountUpStat = ({ value, prefix = "", suffix = "" }: { value: number, prefix?: string, suffix?: string }) => {
@@ -92,7 +104,13 @@ const TrendIndicator = ({ current, previous, prefix = "" }: { current: number, p
   );
 };
 
-export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPanelProps) {
+export default function AdminPanel({
+  onBack,
+  token,
+  currentSettings,
+  onSettingsUpdated,
+  onUserLiveTickerChanged,
+}: AdminPanelProps) {
   const [tab, setTab] = useState<"dashboard" | "deposits" | "withdrawals" | "usdt" | "users" | "tickets" | "settings" | "history" | "activity">("dashboard");
   const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [prevStats, setPrevStats] = useState<AdminDashboardStats | null>(null);
@@ -161,6 +179,9 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
   const [editAdminBanks, setEditAdminBanks] = useState<any[]>([]);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [tickerToggleLoadingId, setTickerToggleLoadingId] = useState<string | null>(null);
+  const [userActionError, setUserActionError] = useState<string | null>(null);
 
   const fetchDashboardStats = async (forceRefresh = false) => {
     try {
@@ -223,29 +244,109 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
     }
   };
 
+  const parseBoolSetting = (value: unknown, fallback: boolean): boolean => {
+    if (typeof value === "boolean") return value;
+    if (typeof value === "number") return value !== 0;
+    if (typeof value === "string") {
+      const lower = value.trim().toLowerCase();
+      if (lower === "true" || lower === "1") return true;
+      if (lower === "false" || lower === "0") return false;
+    }
+    return fallback;
+  };
+
+  const parseAdminBanksList = (raw: unknown): any[] => {
+    if (Array.isArray(raw)) return raw.filter(Boolean);
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+      } catch {
+        return [];
+      }
+    }
+    if (raw && typeof raw === "object") {
+      return Object.values(raw).filter(Boolean);
+    }
+    return [];
+  };
+
+  const applySettingsToForm = (data: any) => {
+    if (!data || typeof data !== "object") return;
+    const resolvedMin = resolveMinDeposit(data);
+    const banksList = parseAdminBanksList(data.adminBanks);
+    const depositEnabledVal = parseBoolSetting(data.depositEnabled, true);
+    const liveActivityEnabledVal = parseBoolSetting(data.liveActivityEnabled, false);
+    const usdtSellVal = safeNumber(data.usdtSellRate, 90);
+
+    const normalized: SiteSettings = {
+      ...(currentSettings || ({} as SiteSettings)),
+      ...data,
+      upiId: safeString(data.upiId, ""),
+      qrCodeUrl: safeString(data.qrCodeUrl, ""),
+      minDeposit: resolvedMin,
+      minWithdraw: safeNumber(data.minWithdraw, 0),
+      usdtBuyRate: safeNumber(data.usdtBuyRate, usdtSellVal),
+      usdtSellRate: usdtSellVal,
+      cleanFundRate: safeNumber(data.cleanFundRate, usdtSellVal),
+      stockFundRate: safeNumber(data.stockFundRate, usdtSellVal),
+      ratFundRate: safeNumber(data.ratFundRate, usdtSellVal),
+      usdtWalletAddress: safeString(data.usdtWalletAddress, ""),
+      depositEnabled: depositEnabledVal,
+      liveActivityEnabled: liveActivityEnabledVal,
+      adminBanks: banksList,
+    };
+
+    setSettings(normalized);
+    setEditUpi(normalized.upiId);
+    setEditMinDeposit(String(resolvedMin));
+    setEditMinWithdraw(String(normalized.minWithdraw));
+    setEditQrCodeUrl(normalized.qrCodeUrl || "");
+    setEditUsdtBuyRate(String(normalized.usdtBuyRate || 0));
+    setEditUsdtSellRate(String(normalized.usdtSellRate || 0));
+    setEditCleanFundRate(String(normalized.cleanFundRate || 0));
+    setEditStockFundRate(String(normalized.stockFundRate || 0));
+    setEditRatFundRate(String(normalized.ratFundRate || 0));
+    setEditUsdtWallet(normalized.usdtWalletAddress || "");
+    setEditDepositEnabled(depositEnabledVal);
+    setEditLiveActivityEnabled(liveActivityEnabledVal);
+    setEditAdminBanks(banksList);
+  };
+
   const fetchSettings = async (forceRefresh = false) => {
+    // 1. Try Firebase Realtime Database directly for lowest latency when RTDB is active
+    if (rtdb && isRtdbClientReady()) {
+      try {
+        const snap = await withRtdbClientTimeout(() => get(ref(rtdb, "settings/admin")), 1500);
+        if (snap && snap.exists()) {
+          applySettingsToForm(snap.val());
+          return;
+        }
+      } catch {
+        // Fall back to /api/settings when RTDB is unavailable or deactivated
+      }
+    }
+
+    // 2. Fallback to backend /api/settings (never calls GET /api/admin/settings)
     try {
       const response = await apiFetch(forceRefresh ? "/api/settings?refresh=true" : "/api/settings");
-      if (!response.ok) return;
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) return;
-      const data = await response.json();
-      setSettings(data);
-      setEditUpi(data.upiId);
-      setEditMinDeposit(String(resolveMinDeposit(data)));
-      setEditMinWithdraw(String(data.minWithdraw));
-      setEditQrCodeUrl(data.qrCodeUrl || "");
-      setEditUsdtBuyRate(String(data.usdtBuyRate || "0"));
-      setEditUsdtSellRate(String(data.usdtSellRate || "0"));
-      setEditCleanFundRate(String(data.cleanFundRate || "0"));
-      setEditStockFundRate(String(data.stockFundRate || "0"));
-      setEditRatFundRate(String(data.ratFundRate || "0"));
-      setEditUsdtWallet(data.usdtWalletAddress || "");
-      setEditDepositEnabled(data.depositEnabled ?? true);
-      setEditLiveActivityEnabled(data.liveActivityEnabled ?? true);
-      setEditAdminBanks(data.adminBanks || []);
+      if (response.ok) {
+        const contentType = response.headers.get("content-type");
+        if (contentType && contentType.includes("application/json")) {
+          const data = await response.json();
+          if (data && typeof data === "object" && !data.error) {
+            applySettingsToForm(data);
+            return;
+          }
+        }
+      }
     } catch (err) {
       console.error("Error loading settings", err);
+    }
+
+    // 3. Final fallback to already-loaded app settings
+    if (currentSettings) {
+      applySettingsToForm(currentSettings);
     }
   };
 
@@ -388,6 +489,35 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
     }
   };
 
+  const handleToggleUserLiveTicker = async (userId: string, nextEnabled: boolean) => {
+    setUserActionError(null);
+    setTickerToggleLoadingId(userId);
+    try {
+      const response = await apiFetch(`/api/admin/users/${userId}/live-ticker`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`,
+        },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const contentType = response.headers.get("content-type");
+      const data = contentType && contentType.includes("application/json") ? await response.json() : {};
+      if (!response.ok) {
+        setUserActionError(data?.error || "Failed to update Live Ticker status.");
+        return;
+      }
+      setUsers((prev) =>
+        prev.map((item) => (item && item.id === userId ? { ...item, liveTickerEnabled: nextEnabled } : item))
+      );
+      onUserLiveTickerChanged?.(userId, nextEnabled);
+    } catch (err: any) {
+      setUserActionError(err?.message || "Network error updating Live Ticker status.");
+    } finally {
+      setTickerToggleLoadingId(null);
+    }
+  };
+
   const handleSendNotificationAll = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!notifTitle || !notifMessage) return;
@@ -458,60 +588,155 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
     e.preventDefault();
     setSettingsError(null);
     setSettingsSuccess(null);
-    try {
-      const parsedMinDeposit = Number(editMinDeposit);
-      if (!editMinDeposit.trim() || !Number.isFinite(parsedMinDeposit) || parsedMinDeposit <= 0) {
-        setSettingsError("Minimum deposit must be greater than 0.");
+
+    const parsedMinDeposit = Number(editMinDeposit);
+    if (!editMinDeposit.trim() || !Number.isFinite(parsedMinDeposit) || parsedMinDeposit <= 0) {
+      setSettingsError("Minimum deposit must be greater than 0.");
+      return;
+    }
+
+    const parsedMinWithdraw = Number(editMinWithdraw);
+    if (!editMinWithdraw.trim() || !Number.isFinite(parsedMinWithdraw) || parsedMinWithdraw < 0) {
+      setSettingsError("Minimum payout must be 0 or greater.");
+      return;
+    }
+
+    const parsedUsdtRate = Number(editUsdtSellRate);
+    if (!editUsdtSellRate.trim() || !Number.isFinite(parsedUsdtRate) || parsedUsdtRate <= 0) {
+      setSettingsError("USDT sell rate must be greater than 0.");
+      return;
+    }
+
+    const activeBank = editAdminBanks.find(b => b.isActive);
+    const upiVal = editUpi.trim() || safeString(activeBank?.upiId).trim();
+    const qrVal = editQrCodeUrl.trim() || safeString(activeBank?.qrCodeUrl).trim();
+
+    if (!isSafeOptionalUrl(qrVal)) {
+      setSettingsError("QR Code Image URL must be a valid http(s) or raster image data URL.");
+      return;
+    }
+
+    for (const bank of editAdminBanks) {
+      if (bank?.qrCodeUrl && !isSafeOptionalUrl(bank.qrCodeUrl)) {
+        setSettingsError("Each payment gateway QR URL must be a valid http(s) or raster image data URL.");
         return;
       }
+    }
 
-      const activeBank = editAdminBanks.find(b => b.isActive);
-      const upiVal = editUpi.trim() || activeBank?.upiId || "";
-      const qrVal = editQrCodeUrl.trim() || activeBank?.qrCodeUrl || "";
-      const fixedUsdtRate = Number(editUsdtSellRate) || 90;
+    const parsedBuyRate = Number(editUsdtBuyRate);
+    const buyRateVal = Number.isFinite(parsedBuyRate) && parsedBuyRate > 0 ? parsedBuyRate : parsedUsdtRate;
 
-      // Sync active bank with typed values
-      const syncBanks = editAdminBanks.map(b => b.isActive ? {
-        ...b,
-        upiId: upiVal,
-        qrCodeUrl: qrVal
-      } : b);
+    // Sync active bank with typed values
+    const syncBanks = editAdminBanks.map(b => b.isActive ? {
+      ...b,
+      upiId: upiVal,
+      qrCodeUrl: qrVal
+    } : b);
 
-      const response = await apiFetch("/api/admin/settings", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          upiId: upiVal,
-          qrCodeUrl: qrVal,
-          minDeposit: parsedMinDeposit,
-          minWithdraw: Number(editMinWithdraw),
-          usdtBuyRate: Number(editUsdtBuyRate) || fixedUsdtRate,
-          usdtSellRate: fixedUsdtRate,
-          cleanFundRate: fixedUsdtRate,
-          stockFundRate: fixedUsdtRate,
-          ratFundRate: fixedUsdtRate,
-          usdtWalletAddress: editUsdtWallet.trim(),
-          depositEnabled: editDepositEnabled,
-          liveActivityEnabled: editLiveActivityEnabled,
-          adminBanks: syncBanks
-        })
-      });
-      if (response.ok) {
-        const resData = await response.json().catch(() => null);
-        setSettingsSuccess("Site config credentials refreshed and saved permanently!");
-        onSettingsUpdated?.(resData?.settings);
-        fetchSettings(true);
-        setTimeout(() => setSettingsSuccess(null), 4000);
+    const payload = {
+      upiId: upiVal,
+      qrCodeUrl: qrVal,
+      minDeposit: parsedMinDeposit,
+      minWithdraw: parsedMinWithdraw,
+      usdtBuyRate: buyRateVal,
+      usdtSellRate: parsedUsdtRate,
+      cleanFundRate: parsedUsdtRate,
+      stockFundRate: parsedUsdtRate,
+      ratFundRate: parsedUsdtRate,
+      usdtWalletAddress: editUsdtWallet.trim(),
+      depositEnabled: editDepositEnabled,
+      liveActivityEnabled: editLiveActivityEnabled,
+      adminBanks: syncBanks,
+    };
+
+    const rtdbPayload = {
+      id: "admin",
+      ...payload,
+      minDeposit: parsedMinDeposit.toFixed(2),
+      minWithdraw: parsedMinWithdraw.toFixed(2),
+      usdtBuyRate: buyRateVal.toFixed(2),
+      usdtSellRate: parsedUsdtRate.toFixed(2),
+      cleanFundRate: parsedUsdtRate.toFixed(2),
+      stockFundRate: parsedUsdtRate.toFixed(2),
+      ratFundRate: parsedUsdtRate.toFixed(2),
+    };
+
+    setSavingSettings(true);
+    try {
+      let backendSaved = false;
+      let rtdbSynced = false;
+      let rtdbReason = "";
+      let savedSettings: any = null;
+      let backendStatus = 0;
+      let backendError = "";
+
+      try {
+        const response = await apiFetch("/api/admin/settings", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        backendStatus = response.status;
+        const contentType = response.headers.get("content-type");
+        const resData = contentType && contentType.includes("application/json")
+          ? await response.json().catch(() => null)
+          : null;
+
+        if (response.status === 401 || response.status === 403 || response.status === 400) {
+          setSettingsError(resData?.error || "You do not have permission to update settings.");
+          return;
+        }
+
+        if (response.ok) {
+          backendSaved = true;
+          rtdbSynced = Boolean(resData?.rtdbSynced);
+          rtdbReason = safeString(resData?.rtdbReason, "");
+          savedSettings = resData?.settings || payload;
+        } else {
+          backendError = resData?.error || `Failed to save settings (${response.status}).`;
+        }
+      } catch (err: any) {
+        backendError = err?.message || "Network error contacting server.";
+      }
+
+      const rtdbKnownDeactivated = rtdbReason.toLowerCase().includes("deactivated");
+      const shouldTryDirectRtdb =
+        !rtdbSynced &&
+        !rtdbKnownDeactivated &&
+        Boolean(rtdb) &&
+        isRtdbClientReady() &&
+        (backendSaved || backendStatus === 0 || backendStatus === 404 || backendStatus >= 500);
+
+      if (shouldTryDirectRtdb && rtdb) {
+        try {
+          await withRtdbClientTimeout(() => update(ref(rtdb, "settings/admin"), rtdbPayload), 2000);
+          rtdbSynced = true;
+          if (!savedSettings) savedSettings = payload;
+        } catch {
+          // RTDB temporarily unavailable; rely on backend save status
+        }
+      }
+
+      if (backendSaved || rtdbSynced) {
+        applySettingsToForm(savedSettings || payload);
+        onSettingsUpdated?.((savedSettings || payload) as SiteSettings);
+        setSettingsSuccess(
+          rtdbSynced
+            ? "Site config credentials refreshed and saved permanently!"
+            : "Settings saved locally. Firebase Realtime Database is currently unreachable, so cloud sync will resume once it is re-enabled."
+        );
+        setTimeout(() => setSettingsSuccess(null), 5000);
       } else {
-        const data = await response.json().catch(() => ({}));
-        setSettingsError(data.error || "Failed to save settings. Please try again.");
+        setSettingsError(backendError || "Failed to save settings. Please try again.");
       }
     } catch (err: any) {
       console.error(err);
       setSettingsError("Error saving settings: " + (err?.message || "Network error"));
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -1207,6 +1432,12 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
             </div>
           </div>
 
+          {userActionError && (
+            <div className="p-2.5 bg-red-950/40 border border-red-900/40 text-red-300 rounded-xl text-[10px] font-black uppercase tracking-wider">
+              {userActionError}
+            </div>
+          )}
+
           <div className="space-y-3">
             {safeUsers
               .filter(u => {
@@ -1291,9 +1522,41 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
                     <span className="font-black text-green-500 font-mono">₹{(Number((u as any).referralIncome) || 0).toLocaleString()}</span>
                   </div>
                   <div>
+                    <span className="text-[8px] text-slate-500 uppercase block font-black tracking-wider">Earned Commission</span>
+                    <span className="font-black text-emerald-400 font-mono tabular-nums">₹{(safeNumber(u?.earnedCommission, 0) + safeNumber((u as any)?.referralIncome, 0)).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
+                  </div>
+                  <div>
+                    <span className="text-[8px] text-slate-500 uppercase block font-black tracking-wider">Ticker Volume</span>
+                    <span className="font-black text-slate-200 font-mono tabular-nums">₹{safeNumber(u?.liveTickerVolume, 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })} / ₹{LIVE_TICKER_TARGET.toLocaleString("en-IN")}</span>
+                  </div>
+                  <div>
                     <span className="text-[8px] text-slate-500 uppercase block font-black tracking-wider">Total Txns</span>
                     <span className="font-black text-slate-200 font-mono">{(u as any).transactionCount || 0}</span>
                   </div>
+                </div>
+
+                {/* Per-User Live Ticker Toggle */}
+                <div className="flex items-center justify-between bg-[#05070D] border border-slate-800/60 rounded-2xl px-4 py-3">
+                  <div>
+                    <span className="text-[10px] font-black text-slate-200 uppercase tracking-wider block">Live Ticker</span>
+                    <span className="text-[9px] text-slate-500 font-bold">5s feed &amp; 6% commission</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(u?.liveTickerEnabled)}
+                    disabled={!u?.id || tickerToggleLoadingId === u.id}
+                    onClick={() => u?.id && handleToggleUserLiveTicker(u.id, !u.liveTickerEnabled)}
+                    className={`w-11 h-6 rounded-full transition-colors relative disabled:opacity-60 ${
+                      u?.liveTickerEnabled ? "bg-green-500" : "bg-slate-800"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${
+                        u?.liveTickerEnabled ? "translate-x-5" : ""
+                      }`}
+                    />
+                  </button>
                 </div>
 
                 {/* Bank Accounts Section */}
@@ -1747,7 +2010,7 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
             <div className="flex items-center justify-between p-4 bg-[#05070D] border border-slate-800/60 rounded-2xl mt-2">
               <div>
                 <div className="text-[10px] font-black text-slate-200 uppercase tracking-wider">Live Activity Status</div>
-                <div className="text-[9px] text-slate-500 font-bold">Show/Hide live ticker for users</div>
+                <div className="text-[9px] text-slate-500 font-bold">Enable live ticker for eligible users (or toggle per user in Users tab)</div>
               </div>
               <button
                 type="button"
@@ -1761,9 +2024,10 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
             <div className="flex gap-3 mt-2 text-[10px] font-black uppercase tracking-wider">
               <button
                 type="submit"
-                className="flex-1 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black py-4 px-4 rounded-xl shadow-lg transition duration-200 active:scale-95"
+                disabled={savingSettings}
+                className="flex-1 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 text-white font-black py-4 px-4 rounded-xl shadow-lg transition duration-200 active:scale-95 disabled:opacity-60"
               >
-                Update Configuration
+                {savingSettings ? "Saving..." : "Update Configuration"}
               </button>
               <button
                 type="button"
@@ -1849,6 +2113,12 @@ export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPa
                     <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">TXID / Transaction Hash</span>
                     <span className="font-mono font-bold text-red-400 break-all select-all">{safeString(tx?.utr, "N/A")}</span>
                   </div>
+
+                  {isPending && tx.type === "usdt_sell" && (
+                    <p className="text-[10px] text-emerald-400/90 font-bold bg-emerald-500/5 border border-emerald-500/15 rounded-xl px-3 py-2">
+                      Approving credits 100% directly to the user&apos;s Earned Commission balance.
+                    </p>
+                  )}
 
                   {isPending && (
                     <div className="flex gap-2 text-[10px] font-black uppercase tracking-wider pt-1">
