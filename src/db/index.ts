@@ -173,6 +173,9 @@ function runStartupMigrations() {
   if (!userCols.some(c => c.name === "earned_commission")) {
     sqlite.exec(`ALTER TABLE users ADD COLUMN earned_commission TEXT NOT NULL DEFAULT '0.00'`);
   }
+  if (!userCols.some(c => c.name === "live_ticker_enabled")) {
+    sqlite.exec(`ALTER TABLE users ADD COLUMN live_ticker_enabled INTEGER NOT NULL DEFAULT 0`);
+  }
   const txCols = sqlite.prepare("PRAGMA table_info(transactions)").all() as Array<{ name: string }>;
   if (!txCols.some(c => c.name === "usdt_amount")) {
     sqlite.exec(`ALTER TABLE transactions ADD COLUMN usdt_amount TEXT`);

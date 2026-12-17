@@ -110,6 +110,18 @@ export function safeNumber(value: unknown, fallback = 0): number {
   return Number.isFinite(num) ? num : fallback;
 }
 
+export const DEFAULT_MIN_DEPOSIT = 3000;
+
+export function resolveMinDeposit(settingsOrValue: any, fallback = DEFAULT_MIN_DEPOSIT): number {
+  const raw =
+    settingsOrValue && typeof settingsOrValue === "object"
+      ? settingsOrValue.minDeposit ?? settingsOrValue.depositLimit ?? settingsOrValue.min_deposit
+      : settingsOrValue;
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
 export function safeString(value: unknown, fallback = ""): string {
   if (value === null || value === undefined) return fallback;
   if (typeof value === "string") return value;

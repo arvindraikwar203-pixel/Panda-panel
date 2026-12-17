@@ -8,7 +8,7 @@ import {
 import { motion } from "motion/react";
 import LiveActivityTicker from "./LiveActivityTicker";
 import { Transaction, User, SiteSettings, BankAccount } from "../types";
-import { formatSafeTime, safeNumber, safeString } from "../lib/safeFormat";
+import { formatSafeTime, resolveMinDeposit, safeNumber, safeString } from "../lib/safeFormat";
 
 interface UserDashboardProps {
   user: User;
@@ -49,7 +49,8 @@ export default function UserDashboard({
     .filter((t) => t?.type === "deposit" && t?.status === "approved")
     .reduce((sum, t) => sum + safeNumber(t?.amount, 0), 0);
   const totalDeposit = typeof propTotalDeposit === "number" ? Math.max(0, propTotalDeposit) : computedTotalDeposit;
-  const showDepositBanner = !liveTicker && totalDeposit < 3000;
+  const minDeposit = resolveMinDeposit(settings);
+  const showDepositBanner = !liveTicker && totalDeposit < minDeposit;
   const showLiveTickerSpot = liveTicker || showDepositBanner;
 
   // Calculate Ticker Stats
@@ -59,8 +60,8 @@ export default function UserDashboard({
   const tickerCommissionRaw = tickerVolume * 0.06;
   const pandaBalanceDisplayRaw = (tickerDeposits - tickerWithdrawals) - tickerCommissionRaw;
 
-  // Gate the system behind 2000 deposit condition
-  const hasMinDeposit = safeTransactions.some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
+  // Gate the system behind the dynamic minimum deposit condition
+  const hasMinDeposit = totalDeposit >= minDeposit;
   const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
   const pandaBalanceDisplay = hasMinDeposit ? pandaBalanceDisplayRaw : 0;
 
@@ -173,7 +174,7 @@ export default function UserDashboard({
         {/* Live Activity / Conditional Deposit Banner Spot */}
         {liveTicker ? (
           <div className="space-y-3">
-            <LiveActivityTicker activities={tickerActivities} isLocked={tickerLocked} />
+            <LiveActivityTicker activities={tickerActivities} isLocked={tickerLocked} minDeposit={minDeposit} />
           </div>
         ) : showDepositBanner ? (
           <div className="space-y-3">
@@ -194,11 +195,11 @@ export default function UserDashboard({
                 <div className="w-9 h-9 rounded-xl bg-[#05070D] border border-slate-800 flex items-center justify-center text-red-500">
                   <Lock className="w-4 h-4" />
                 </div>
-                <h4 className="text-[11px] font-black text-slate-100 tracking-wide">
-                  3000 Deposit then Active
+                <h4 className="text-[11px] font-black text-slate-100 tracking-wide tabular-nums">
+                  {minDeposit} Deposit then Active
                 </h4>
                 <p className="text-[10px] font-bold text-slate-400 tabular-nums">
-                  Total Deposited: ₹{totalDeposit.toLocaleString("en-IN")} / ₹3,000
+                  Total Deposited: ₹{totalDeposit.toLocaleString("en-IN")} / ₹{minDeposit.toLocaleString("en-IN")}
                 </p>
               </div>
 
@@ -206,7 +207,7 @@ export default function UserDashboard({
                 <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800/80">
                   <div
                     className="h-full bg-gradient-to-r from-red-500 to-rose-500 rounded-full transition-all duration-500"
-                    style={{ width: `${Math.min(100, Math.round((totalDeposit / 3000) * 100))}%` }}
+                    style={{ width: `${Math.max(0, Math.min(100, Math.round((totalDeposit / minDeposit) * 100)))}%` }}
                   />
                 </div>
                 <button

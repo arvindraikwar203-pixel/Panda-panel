@@ -6,6 +6,7 @@ import {
   getSafeTimestamp,
   resolvePresenceOnline,
   resolveLastActive,
+  resolveMinDeposit,
   safeInitials,
   safeIdPreview,
   safeNumber,
@@ -22,6 +23,7 @@ import { Transaction, User, SupportTicket, SiteSettings } from "../types";
 interface AdminPanelProps {
   onBack: () => void;
   token: string;
+  onSettingsUpdated?: (settings?: SiteSettings) => void;
 }
 
 const CountUpStat = ({ value, prefix = "", suffix = "" }: { value: number, prefix?: string, suffix?: string }) => {
@@ -90,7 +92,7 @@ const TrendIndicator = ({ current, previous, prefix = "" }: { current: number, p
   );
 };
 
-export default function AdminPanel({ onBack, token }: AdminPanelProps) {
+export default function AdminPanel({ onBack, token, onSettingsUpdated }: AdminPanelProps) {
   const [tab, setTab] = useState<"dashboard" | "deposits" | "withdrawals" | "usdt" | "users" | "tickets" | "settings" | "history" | "activity">("dashboard");
   const [stats, setStats] = useState<AdminDashboardStats | null>(null);
   const [prevStats, setPrevStats] = useState<AdminDashboardStats | null>(null);
@@ -230,7 +232,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
       const data = await response.json();
       setSettings(data);
       setEditUpi(data.upiId);
-      setEditMinDeposit(String(data.minDeposit));
+      setEditMinDeposit(String(resolveMinDeposit(data)));
       setEditMinWithdraw(String(data.minWithdraw));
       setEditQrCodeUrl(data.qrCodeUrl || "");
       setEditUsdtBuyRate(String(data.usdtBuyRate || "0"));
@@ -457,6 +459,12 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
     setSettingsError(null);
     setSettingsSuccess(null);
     try {
+      const parsedMinDeposit = Number(editMinDeposit);
+      if (!editMinDeposit.trim() || !Number.isFinite(parsedMinDeposit) || parsedMinDeposit <= 0) {
+        setSettingsError("Minimum deposit must be greater than 0.");
+        return;
+      }
+
       const activeBank = editAdminBanks.find(b => b.isActive);
       const upiVal = editUpi.trim() || activeBank?.upiId || "";
       const qrVal = editQrCodeUrl.trim() || activeBank?.qrCodeUrl || "";
@@ -478,7 +486,7 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
         body: JSON.stringify({
           upiId: upiVal,
           qrCodeUrl: qrVal,
-          minDeposit: Number(editMinDeposit),
+          minDeposit: parsedMinDeposit,
           minWithdraw: Number(editMinWithdraw),
           usdtBuyRate: Number(editUsdtBuyRate) || fixedUsdtRate,
           usdtSellRate: fixedUsdtRate,
@@ -492,8 +500,10 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
         })
       });
       if (response.ok) {
+        const resData = await response.json().catch(() => null);
         setSettingsSuccess("Site config credentials refreshed and saved permanently!");
-        fetchSettings();
+        onSettingsUpdated?.(resData?.settings);
+        fetchSettings(true);
         setTimeout(() => setSettingsSuccess(null), 4000);
       } else {
         const data = await response.json().catch(() => ({}));
@@ -1661,12 +1671,14 @@ export default function AdminPanel({ onBack, token }: AdminPanelProps) {
                 <label className="block text-slate-400 font-black mb-1 uppercase tracking-wider text-[10px]">Min Deposit (₹)</label>
                 <input
                   type="number"
+                  min="1"
                   required
                   value={editMinDeposit}
                   onChange={(e) => setEditMinDeposit(e.target.value)}
-                  placeholder="100"
+                  placeholder="3000"
                   className="w-full bg-[#05070D] border border-slate-800 focus:border-red-500/40 rounded-xl px-4 py-2.5 text-slate-200 font-mono outline-none transition"
                 />
+                <p className="text-[9px] text-slate-500 font-bold mt-1">Also sets Live Ticker activation threshold</p>
               </div>
               <div>
                 <label className="block text-slate-400 font-black mb-1 uppercase tracking-wider text-[10px]">Min Payout (₹)</label>

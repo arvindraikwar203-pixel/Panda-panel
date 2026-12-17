@@ -1,6 +1,8 @@
 import { apiFetch } from "./lib/api";
-import { rtdb, ref, set, onDisconnect } from "./lib/firebase";
+import { rtdb, ref, set, onDisconnect, onValue } from "./lib/firebase";
 import {
+  DEFAULT_MIN_DEPOSIT,
+  resolveMinDeposit,
   normalizeClientUser,
   formatSafeDate,
   safeInitials,
@@ -8,7 +10,7 @@ import {
   safeString,
   safeNumber,
 } from "./lib/safeFormat";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { 
   Shield, Landmark, Users, MessageSquare, Bell, LogOut, Key, UserCheck, 
   HelpCircle, ChevronRight, X, User as UserIcon, Settings, Calendar, Award, RefreshCw, Smartphone, ShieldAlert
@@ -36,7 +38,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
   bankHolder: "Panda Services",
   depositEnabled: true,
   adminBanks: [],
-  minDeposit: 500,
+  minDeposit: DEFAULT_MIN_DEPOSIT,
   minWithdraw: 500,
   telegramSupport: "https://t.me/pandasupport",
   whatsappSupport: "https://wa.me/919999999999",
@@ -48,6 +50,92 @@ const DEFAULT_SETTINGS: SiteSettings = {
   liveActivityEnabled: true,
   usdtWalletAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 };
+
+function parseSettingBoolean(value: unknown, fallback: boolean): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "true" || lower === "1") return true;
+    if (lower === "false" || lower === "0") return false;
+  }
+  return fallback;
+}
+
+function normalizeSettingsPatch(raw: any, prev: SiteSettings, isFullSnapshot = false): Partial<SiteSettings> {
+  if (!raw || typeof raw !== "object") {
+    return isFullSnapshot ? { minDeposit: DEFAULT_MIN_DEPOSIT } : {};
+  }
+
+  const patch: Partial<SiteSettings> = {};
+  const hasMinDepositKey =
+    raw.minDeposit !== undefined || raw.depositLimit !== undefined || raw.min_deposit !== undefined;
+  if (isFullSnapshot || hasMinDepositKey) {
+    patch.minDeposit = resolveMinDeposit(raw, DEFAULT_MIN_DEPOSIT);
+  }
+  if (raw.depositLimit !== undefined && raw.depositLimit !== null && raw.depositLimit !== "") {
+    const parsedLimit = Number(raw.depositLimit);
+    if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
+      patch.depositLimit = parsedLimit;
+    }
+  }
+
+  const stringFields = [
+    "upiId",
+    "qrCodeUrl",
+    "bankName",
+    "bankAccount",
+    "bankIfsc",
+    "bankHolder",
+    "telegramSupport",
+    "whatsappSupport",
+    "usdtWalletAddress",
+  ] as const;
+  for (const key of stringFields) {
+    if (raw[key] !== undefined && raw[key] !== null) {
+      patch[key] = safeString(raw[key], prev[key] || "");
+    }
+  }
+
+  const numberFields = [
+    "minWithdraw",
+    "usdtBuyRate",
+    "usdtSellRate",
+    "cleanFundRate",
+    "stockFundRate",
+    "ratFundRate",
+  ] as const;
+  for (const key of numberFields) {
+    if (raw[key] !== undefined && raw[key] !== null && raw[key] !== "") {
+      patch[key] = safeNumber(raw[key], prev[key]);
+    }
+  }
+
+  if (raw.depositEnabled !== undefined && raw.depositEnabled !== null) {
+    patch.depositEnabled = parseSettingBoolean(raw.depositEnabled, prev.depositEnabled ?? true);
+  }
+  if (raw.liveActivityEnabled !== undefined && raw.liveActivityEnabled !== null) {
+    patch.liveActivityEnabled = parseSettingBoolean(raw.liveActivityEnabled, prev.liveActivityEnabled ?? true);
+  }
+  if (raw.adminBanks !== undefined) {
+    if (Array.isArray(raw.adminBanks)) {
+      patch.adminBanks = raw.adminBanks.filter(Boolean);
+    } else if (typeof raw.adminBanks === "string") {
+      try {
+        const parsed = JSON.parse(raw.adminBanks);
+        patch.adminBanks = Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+      } catch {
+        patch.adminBanks = [];
+      }
+    } else if (raw.adminBanks && typeof raw.adminBanks === "object") {
+      patch.adminBanks = Object.values(raw.adminBanks).filter(Boolean) as SiteSettings["adminBanks"];
+    } else {
+      patch.adminBanks = [];
+    }
+  }
+
+  return patch;
+}
 
 export default function App() {
   const [splash, setSplash] = useState(true);
@@ -199,15 +287,23 @@ export default function App() {
     }
   };
 
+  const rtdbSettingsSyncedRef = useRef(false);
+  const refreshLiveActivityRef = useRef(refreshLiveActivity);
+  refreshLiveActivityRef.current = refreshLiveActivity;
+  const prevLiveEnabledRef = useRef<boolean | null>(null);
+  const prevMinDepositRef = useRef<number | null>(null);
+
   const fetchGlobalSettings = async (forceRefresh = false) => {
+    if (!forceRefresh && rtdbSettingsSyncedRef.current) return;
     try {
       const response = await apiFetch(forceRefresh ? "/api/settings?refresh=true" : "/api/settings");
       if (!response.ok) return;
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
+      if (!forceRefresh && rtdbSettingsSyncedRef.current) return;
       if (data && typeof data === "object") {
-        setSettings(prev => ({ ...prev, ...data }));
+        setSettings(prev => ({ ...prev, ...normalizeSettingsPatch(data, prev, true) }));
       }
     } catch (err) {
       console.error("Error loading settings configuration", err);
@@ -224,7 +320,7 @@ export default function App() {
         fetchNotifications(token),
         fetchBanks(token, forceRefresh),
         fetchGlobalSettings(forceRefresh),
-        ...(forceRefresh ? [refreshLiveActivity()] : [])
+        ...(forceRefresh ? [refreshLiveActivity(true)] : [])
       ]);
     } else {
       await fetchGlobalSettings(forceRefresh);
@@ -238,6 +334,47 @@ export default function App() {
       fetchGlobalSettings(false);
     }
   }, [token]);
+
+  // Real-time listener on the single settings/admin node (~1 KB) so minDeposit and Live Ticker
+  // settings update immediately across all open dashboards without listening to large collections
+  useEffect(() => {
+    if (!rtdb) return;
+    const settingsRef = ref(rtdb, "settings/admin");
+    const unsubscribe = onValue(
+      settingsRef,
+      (snapshot) => {
+        rtdbSettingsSyncedRef.current = true;
+        if (!snapshot.exists()) {
+          setSettings(prev => ({ ...prev, minDeposit: DEFAULT_MIN_DEPOSIT }));
+          prevMinDepositRef.current = DEFAULT_MIN_DEPOSIT;
+          return;
+        }
+        const raw = snapshot.val();
+        setSettings(prev => ({ ...prev, ...normalizeSettingsPatch(raw, prev, true) }));
+
+        const computedMin = resolveMinDeposit(raw, DEFAULT_MIN_DEPOSIT);
+        const computedLive =
+          raw && raw.liveActivityEnabled !== undefined && raw.liveActivityEnabled !== null
+            ? parseSettingBoolean(raw.liveActivityEnabled, prevLiveEnabledRef.current ?? false)
+            : prevLiveEnabledRef.current;
+
+        const prevLive = prevLiveEnabledRef.current;
+        const prevMin = prevMinDepositRef.current;
+        prevLiveEnabledRef.current = computedLive;
+        prevMinDepositRef.current = computedMin;
+
+        const turnedLiveOn = prevLive === false && computedLive === true;
+        const minChangedWhileLive = computedLive === true && prevMin !== null && prevMin !== computedMin;
+        if (turnedLiveOn || minChangedWhileLive) {
+          refreshLiveActivityRef.current(true);
+        }
+      },
+      (err) => {
+        console.warn("[RTDB] settings listener warning:", err?.message || err);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
 
   // Publish client online presence to RTDB once on login / visibility return (no polling intervals)
   useEffect(() => {
@@ -396,7 +533,8 @@ export default function App() {
   const tickerWithdrawals = (activities || []).filter(a => a?.type === "withdrawal").reduce((sum, a) => sum + safeNumber(a?.amount, 0), 0);
   const tickerVolume = tickerDeposits + tickerWithdrawals;
   const tickerCommissionRaw = tickerVolume * 0.06;
-  const hasMinDeposit = (transactions || []).some(t => t?.type === "deposit" && t?.status === "approved" && safeNumber(t?.amount, 0) >= 2000);
+  const minDeposit = resolveMinDeposit(settings);
+  const hasMinDeposit = totalDeposit >= minDeposit;
   const tickerCommission = hasMinDeposit ? tickerCommissionRaw : 0;
   const pandaBalanceDisplay = hasMinDeposit ? ((tickerDeposits - tickerWithdrawals) - tickerCommissionRaw) : 0;
 
@@ -566,7 +704,7 @@ export default function App() {
                 {/* Global Live activity shown on auth for security showcase */}
                 {Boolean(settings?.liveActivityEnabled) && (
                   <div className="mt-8">
-                    <LiveActivityTicker activities={activities} isLocked={tickerLocked} />
+                    <LiveActivityTicker activities={activities} isLocked={tickerLocked} minDeposit={minDeposit} />
                   </div>
                 )}
               </motion.div>
@@ -627,7 +765,7 @@ export default function App() {
 
                     {/* Global live feed ledger ticker */}
                     {Boolean(settings?.liveActivityEnabled) && (
-                      <LiveActivityTicker activities={activities} isLocked={tickerLocked} />
+                      <LiveActivityTicker activities={activities} isLocked={tickerLocked} minDeposit={minDeposit} />
                     )}
                   </div>
                 )}
@@ -673,6 +811,13 @@ export default function App() {
                   <AdminPanel 
                     onBack={() => setCurrentTab("dashboard")}
                     token={token}
+                    onSettingsUpdated={(updated) => {
+                      if (updated) {
+                        setSettings(prev => ({ ...prev, ...normalizeSettingsPatch(updated, prev, true) }));
+                      }
+                      fetchGlobalSettings(true);
+                      refreshLiveActivity(true);
+                    }}
                   />
                 ) : currentTab === "support" && settings && (
                   <SupportCenter 

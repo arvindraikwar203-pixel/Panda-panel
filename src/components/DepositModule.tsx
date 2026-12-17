@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { SiteSettings } from "../types";
 import LiveActivityTicker from "./LiveActivityTicker";
-import { safeNumber, safeString } from "../lib/safeFormat";
+import { resolveMinDeposit, safeString } from "../lib/safeFormat";
 
 interface DepositModuleProps {
   settings: SiteSettings;
@@ -31,7 +31,7 @@ export default function DepositModule({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const safeMinDeposit = safeNumber(settings?.minDeposit, 2000);
+  const safeMinDeposit = resolveMinDeposit(settings);
   const safeUpiId = safeString(settings?.upiId, "Not configured");
 
   const handleCopy = (text: string, type: string) => {
@@ -251,7 +251,7 @@ export default function DepositModule({
         </>
       )}
 
-      <LiveActivityTicker activities={tickerActivities} isLocked={tickerLocked} />
+      <LiveActivityTicker activities={tickerActivities} isLocked={tickerLocked} minDeposit={safeMinDeposit} />
     </div>
   );
 }

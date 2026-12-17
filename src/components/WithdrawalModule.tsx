@@ -84,7 +84,7 @@ export default function WithdrawalModule({
     }
 
     if (!selectedBankId) {
-      setError("Please link an active bank account from Payees tab first");
+      setError("Please link an active bank account from Add Bank tab first");
       return;
     }
 
@@ -135,7 +135,7 @@ export default function WithdrawalModule({
         <div className="w-9 h-9 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border border-red-500/30 text-white font-black text-xs tracking-wider shrink-0 shadow-md">PP</div>
         <div>
           <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">INR WITHDRAWAL DESK</h2>
-          <p className="text-[10px] text-slate-400 font-bold uppercase">Direct Payout Settlement to Verified Payees</p>
+          <p className="text-[10px] text-slate-400 font-bold uppercase">Direct Payout Settlement to Verified Banks</p>
         </div>
       </div>
 
@@ -192,12 +192,12 @@ export default function WithdrawalModule({
 
           <div>
             <label className="block text-[10px] uppercase text-slate-400 font-black tracking-wider mb-2">
-              Select Destination Payee
+              Select Destination Bank
             </label>
             {banks.length === 0 ? (
               <div className="bg-[#05070D] border border-slate-800/60 rounded-2xl p-5 text-center space-y-1">
-                <p className="text-xs text-slate-200 font-bold">No active bank payees available</p>
-                <p className="text-[10px] text-slate-500 font-semibold">Link or activate a payee inside the Payees tab first.</p>
+                <p className="text-xs text-slate-200 font-bold">No active bank accounts available</p>
+                <p className="text-[10px] text-slate-500 font-semibold">Link or activate a bank inside the Add Bank tab first.</p>
               </div>
             ) : (
               <div className="space-y-2">
@@ -223,7 +223,7 @@ export default function WithdrawalModule({
                         <div>
                           <div className="text-xs font-black text-slate-100">{safeString(bank?.bankName, "Bank Account")}</div>
                           <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                            ****{acctSuffix} · {safeString(bank?.holderName, "Payee")}
+                            ****{acctSuffix} · {safeString(bank?.holderName, "Account")}
                           </div>
                         </div>
                       </div>

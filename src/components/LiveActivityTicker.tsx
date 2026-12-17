@@ -2,7 +2,7 @@ import { apiFetch } from "../lib/api";
 import React, { useEffect, useState } from "react";
 import { ArrowUpRight, ArrowDownLeft, Lock, Activity } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { safeNumber, safeString } from "../lib/safeFormat";
+import { resolveMinDeposit, safeNumber, safeString } from "../lib/safeFormat";
 
 interface LiveActivity {
   id: string;
@@ -16,9 +16,10 @@ interface LiveActivity {
 interface LiveActivityTickerProps {
   activities?: LiveActivity[];
   isLocked?: boolean;
+  minDeposit?: number;
 }
 
-export default function LiveActivityTicker({ activities: propsActivities, isLocked: propsIsLocked }: LiveActivityTickerProps) {
+export default function LiveActivityTicker({ activities: propsActivities, isLocked: propsIsLocked, minDeposit }: LiveActivityTickerProps) {
   const [internalActivities, setInternalActivities] = useState<LiveActivity[]>([]);
   const [isLocked, setIsLocked] = useState(true);
 
@@ -54,6 +55,7 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
   const rawActivities = propsActivities !== undefined ? propsActivities : internalActivities;
   const activities = Array.isArray(rawActivities) ? rawActivities.filter(Boolean) : [];
   const locked = propsIsLocked !== undefined ? propsIsLocked : isLocked;
+  const safeMinDeposit = resolveMinDeposit(minDeposit);
 
   if (!activities.length && !locked) return null;
 
@@ -82,7 +84,7 @@ export default function LiveActivityTicker({ activities: propsActivities, isLock
               LIVE FEED LOCKED
             </h4>
             <p className="text-[10px] text-slate-400 font-bold leading-snug">
-              Complete a ₹2,000 activation deposit to unlock real-time live records.
+              Complete a ₹{safeMinDeposit.toLocaleString("en-IN")} activation deposit to unlock real-time live records.
             </p>
           </div>
         ) : (

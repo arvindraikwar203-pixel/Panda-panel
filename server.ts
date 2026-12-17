@@ -287,11 +287,20 @@ function mapNotification(n: any): Notification {
   };
 }
 
+const DEFAULT_MIN_DEPOSIT = 3000;
+
+function resolveMinDepositValue(s: any, fallback = DEFAULT_MIN_DEPOSIT): number {
+  const raw = s && typeof s === "object" ? (s.minDeposit ?? s.depositLimit ?? s.min_deposit) : s;
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const num = parseFloat(String(raw));
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
 function mapSettings(s: any): SiteSettings {
   if (!s) return s;
   return {
     ...s,
-    minDeposit: parseFloat(s.minDeposit || "0"),
+    minDeposit: resolveMinDepositValue(s, DEFAULT_MIN_DEPOSIT),
     minWithdraw: parseFloat(s.minWithdraw || "0"),
     usdtBuyRate: parseFloat(s.usdtBuyRate || "0"),
     usdtSellRate: parseFloat(s.usdtSellRate || "0"),
@@ -357,7 +366,7 @@ async function deleteBank(bankId: string) {
 async function saveSettings(settings: SiteSettings) {
   await queries.saveSiteSettings({
     ...settings,
-    minDeposit: (settings.minDeposit ?? 0).toString(),
+    minDeposit: resolveMinDepositValue(settings, DEFAULT_MIN_DEPOSIT).toString(),
     minWithdraw: (settings.minWithdraw ?? 0).toString(),
     usdtBuyRate: (settings.usdtBuyRate ?? 0).toString(),
     usdtSellRate: (settings.usdtSellRate ?? 0).toString(),
@@ -1017,7 +1026,8 @@ async function startServer() {
   // Get Live Activity data (Real-time deposits/withdrawals ticker)
   app.get("/api/live-activity", catchAsync(async (req, res) => {
     const user = await getSessionUser(req);
-    const settings = await queries.getSiteSettings();
+    const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
+    const settings = await queries.getSiteSettings(forceRefresh);
     
     // Global toggle
     if (!settings || !settings.liveActivityEnabled) {
@@ -1031,7 +1041,11 @@ async function startServer() {
       } else {
         // Fetch only this user's transactions
         const userTxs = await queries.getTransactions(user.id);
-        const hasMinDeposit = userTxs.some(t => t.type === "deposit" && t.status === "approved" && Number(t.amount) >= 2000);
+        const minDepositThreshold = resolveMinDepositValue(settings, DEFAULT_MIN_DEPOSIT);
+        const userTotalDeposit = userTxs
+          .filter(t => t && t.type === "deposit" && t.status === "approved")
+          .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+        const hasMinDeposit = userTotalDeposit >= minDepositThreshold;
           
         if (hasMinDeposit) {
           isLocked = false;
@@ -1685,11 +1699,19 @@ async function startServer() {
   app.post("/api/admin/settings", verifyAdmin, catchAsync(async (req, res) => {
     const { 
       upiId, qrCodeUrl, bankName, bankAccount, bankIfsc, bankHolder, 
-      minDeposit, minWithdraw, telegramSupport, whatsappSupport, 
+      minDeposit, depositLimit, minWithdraw, telegramSupport, whatsappSupport, 
       depositEnabled, adminBanks, cleanFundRate, stockFundRate, ratFundRate, 
       liveActivityEnabled, usdtBuyRate, usdtSellRate, usdtWalletAddress 
     } = req.body;
     
+    const incomingMinDeposit = minDeposit !== undefined ? minDeposit : depositLimit;
+    if (incomingMinDeposit !== undefined && incomingMinDeposit !== "") {
+      const parsedMin = Number(incomingMinDeposit);
+      if (!Number.isFinite(parsedMin) || parsedMin <= 0) {
+        return res.status(400).json({ error: "Minimum deposit must be greater than 0" });
+      }
+    }
+
     const settings = (await queries.getSiteSettings()) || {} as any;
     const newSettings = {
       ...settings,
@@ -1703,7 +1725,10 @@ async function startServer() {
       bankAccount: bankAccount !== undefined ? bankAccount : (settings.bankAccount || ""),
       bankIfsc: bankIfsc !== undefined ? bankIfsc : (settings.bankIfsc || ""),
       bankHolder: bankHolder !== undefined ? bankHolder : (settings.bankHolder || ""),
-      minDeposit: minDeposit !== undefined ? Number(minDeposit) : Number(settings.minDeposit || 2000),
+      minDeposit:
+        incomingMinDeposit !== undefined && incomingMinDeposit !== ""
+          ? Number(incomingMinDeposit)
+          : resolveMinDepositValue(settings, DEFAULT_MIN_DEPOSIT),
       minWithdraw: minWithdraw !== undefined ? Number(minWithdraw) : Number(settings.minWithdraw || 1000),
       telegramSupport: telegramSupport !== undefined ? telegramSupport : (settings.telegramSupport || ""),
       whatsappSupport: whatsappSupport !== undefined ? whatsappSupport : (settings.whatsappSupport || ""),
@@ -1716,7 +1741,7 @@ async function startServer() {
     };
 
     await saveSettings(newSettings);
-    res.json({ success: true, settings: newSettings });
+    res.json({ success: true, settings: mapSettings(newSettings) });
   }));
 
   // Admin: View User Bank Accounts

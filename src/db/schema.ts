@@ -108,7 +108,7 @@ export const siteSettings = sqliteTable("site_settings", {
   bankHolder: text("bank_holder").notNull(),
   depositEnabled: integer("deposit_enabled", { mode: "boolean" }).default(true),
   adminBanks: text("admin_banks", { mode: "json" }).default([] as any),
-  minDeposit: text("min_deposit").notNull().default("2000.00"),
+  minDeposit: text("min_deposit").notNull().default("3000.00"),
   minWithdraw: text("min_withdraw").notNull().default("1000.00"),
   telegramSupport: text("telegram_support").notNull(),
   whatsappSupport: text("whatsapp_support").notNull(),

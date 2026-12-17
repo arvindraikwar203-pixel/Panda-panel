@@ -104,6 +104,7 @@ export interface SiteSettings {
   depositEnabled?: boolean;
   adminBanks?: Array<{ id: string, name: string, bankName: string, bankAccount: string, bankIfsc: string, bankHolder: string, upiId: string, qrCodeUrl: string, isActive: boolean }>;
   minDeposit: number;
+  depositLimit?: number;
   minWithdraw: number;
   telegramSupport: string;
   whatsappSupport: string;

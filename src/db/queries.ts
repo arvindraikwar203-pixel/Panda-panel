@@ -380,6 +380,7 @@ function normalizeSiteSettings(raw: any): any {
     if (raw.live_activity_enabled !== undefined && s.liveActivityEnabled === undefined) s.liveActivityEnabled = !!raw.live_activity_enabled;
     if (raw.admin_banks !== undefined && s.adminBanks === undefined) s.adminBanks = raw.admin_banks;
     if (raw.min_deposit !== undefined && s.minDeposit === undefined) s.minDeposit = raw.min_deposit;
+    if (raw.depositLimit !== undefined && s.minDeposit === undefined) s.minDeposit = raw.depositLimit;
     if (raw.min_withdraw !== undefined && s.minWithdraw === undefined) s.minWithdraw = raw.min_withdraw;
     if (raw.telegram_support !== undefined && s.telegramSupport === undefined) s.telegramSupport = raw.telegram_support;
     if (raw.whatsapp_support !== undefined && s.whatsappSupport === undefined) s.whatsappSupport = raw.whatsapp_support;
@@ -469,7 +470,7 @@ function mapBackupSiteSettings(s: any) {
         bankHolder: s.bank_holder || s.bankHolder || "",
         depositEnabled: s.deposit_enabled !== undefined ? !!s.deposit_enabled : (s.depositEnabled !== undefined ? !!s.depositEnabled : true),
         adminBanks: s.admin_banks || s.adminBanks || [],
-        minDeposit: s.min_deposit || s.minDeposit || "2000.00",
+        minDeposit: s.min_deposit || s.minDeposit || s.depositLimit || "3000.00",
         minWithdraw: s.min_withdraw || s.minWithdraw || "1000.00",
         telegramSupport: s.telegram_support || s.telegramSupport || "",
         whatsappSupport: s.whatsapp_support || s.whatsappSupport || "",

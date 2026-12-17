@@ -16,9 +16,9 @@ export function useLiveActivity() {
   const [isLocked, setIsLocked] = useState(true);
   const [loading, setLoading] = useState(false);
 
-  const fetchLiveActivity = async () => {
+  const fetchLiveActivity = async (forceRefresh = false) => {
     try {
-      const response = await apiFetch("/api/live-activity", {
+      const response = await apiFetch(forceRefresh ? "/api/live-activity?refresh=true" : "/api/live-activity", {
         headers: {
           "Authorization": `Bearer ${localStorage.getItem("panda_token") || ""}`
         }

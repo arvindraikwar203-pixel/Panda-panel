@@ -91,10 +91,10 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
         data = await response.json();
       }
       if (!response.ok) {
-        throw new Error(data.error || `Failed to link payee channel (${response.status})`);
+        throw new Error(data.error || `Failed to link bank account (${response.status})`);
       }
 
-      setSuccess("Payee channel linked successfully.");
+      setSuccess("Bank account added successfully.");
       setHolderName("");
       setBankName("");
       setAccountNumber("");
@@ -124,7 +124,7 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
         </button>
         <div className="w-9 h-9 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border border-red-500/30 text-white font-black text-xs tracking-wider shrink-0 shadow-md">PP</div>
         <div>
-          <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">PAYEE SETTLEMENT ACCOUNTS</h2>
+          <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">ADD BANK</h2>
           <p className="text-[10px] text-slate-400 font-bold uppercase">Manage linked bank accounts &amp; UPI channels</p>
         </div>
       </div>
@@ -146,7 +146,7 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
       <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] shadow-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-800/60 flex items-center gap-2">
           <Landmark className="w-4 h-4 text-red-500" />
-          <h3 className="text-[11px] uppercase font-black tracking-widest text-slate-100">Linked Payee Channels</h3>
+          <h3 className="text-[11px] uppercase font-black tracking-widest text-slate-100">Linked Bank Accounts</h3>
         </div>
 
         <div className="divide-y divide-slate-800/50">
@@ -184,7 +184,7 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
       <div className="bg-[#0D1425] border border-slate-800/50 rounded-[24px] p-5 shadow-xl space-y-4">
         <div className="flex justify-between items-center border-b border-slate-800/60 pb-3">
           <h3 className="text-[11px] uppercase font-black tracking-widest text-slate-100 flex items-center gap-1.5">
-            <Plus className="w-4 h-4 text-red-500" /> Link New Payee
+            <Plus className="w-4 h-4 text-red-500" /> Add Bank
           </h3>
 
           <div className="flex bg-[#05070D] p-1 rounded-xl border border-slate-800/60">
@@ -338,7 +338,7 @@ export default function BankManager({ onBack, token }: BankManagerProps) {
             disabled={loading}
             className="w-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-400 hover:to-rose-500 active:scale-95 text-white font-black py-3.5 px-4 rounded-2xl shadow-xl transition text-xs uppercase tracking-wider mt-2 disabled:opacity-60"
           >
-            {loading ? "Saving Payee..." : "Save Payee Account"}
+            {loading ? "Saving Bank..." : "Add Bank Account"}
           </button>
         </form>
       </div>
