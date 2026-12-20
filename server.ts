@@ -1,11 +1,9 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "fs";
-import { eq, sql } from "drizzle-orm";
 import { createServer as createViteServer } from "vite";
-import { db, checkAndHealDatabase } from "./src/db/index.ts";
 import * as queries from "./src/db/queries.ts";
-import { users, transactions, bankAccounts, supportTickets, notifications, siteSettings } from "./src/db/schema.ts";
 
 const PORT = 3000;
 
@@ -602,15 +600,14 @@ async function startServer() {
       const settings = await queries.getSiteSettings();
       connectionSuccess = !!settings;
     } catch (err: any) {
-      connError = err?.message || "RTDB check failed";
+      connError = err?.message || "Firestore check failed";
     }
 
     res.json({
       status: "ok",
-      dbType: "Firebase Realtime Database",
-      databaseURL: queries.resolvedDatabaseURL,
+      dbType: "Cloud Firestore",
+      firestoreDatabaseId: queries.resolvedFirestoreDatabaseId,
       connectionSuccess,
-      rtdbStatus: queries.getRtdbStatus(),
       error: connError,
       environment: {
         K_SERVICE: process.env.K_SERVICE || null,
@@ -745,15 +742,15 @@ async function startServer() {
     const u = await queries.getUserById(token, forceRefresh);
     if (!u) return null;
 
-    // Throttle Last Active updates to once every 60 seconds (or if offline) via RTDB + SQLite
-    // to minimize redundant writes.
+    // Throttle Last Active updates to once every 5 minutes (or if offline)
+    // to minimize redundant Firestore writes and real-time update units.
     const lastActiveDate = u.lastActive ? ((u.lastActive instanceof Date) ? u.lastActive : new Date(u.lastActive)) : null;
     let lastActiveTime = lastActiveDate && !isNaN(lastActiveDate.getTime()) ? lastActiveDate.getTime() : 0;
     if (lastActiveDate && !isNaN(lastActiveTime) && lastActiveDate.getFullYear() > 3000) {
       lastActiveTime = Math.floor(lastActiveTime / 1000);
     }
     const nowTime = Date.now();
-    if (nowTime - lastActiveTime > 60000 || !u.isOnline) {
+    if (nowTime - lastActiveTime > 300000 || !u.isOnline) {
       queries.updateUserPresence(u.id, true).catch(err => {
         console.error("[SESSION WARNING] Failed to update user active status:", err?.message || err);
       });
@@ -858,7 +855,11 @@ async function startServer() {
     }
 
     console.log(`[USER REGISTERED] User ${newUser.username} registered (Mobile: ${newUser.mobile}, ID: ${newUser.id})`);
-    res.json({ success: true, token: newUser.id, user: { id: newUser.id, username: newUser.username, role: newUser.role } });
+    res.json({
+      success: true,
+      token: newUser.id,
+      user: { id: newUser.id, username: newUser.username, role: newUser.role }
+    });
   }));
 
   // Auth: Login
@@ -932,7 +933,6 @@ async function startServer() {
           device: userAgent,
           loginHistory: updatedHistory
         });
-        await queries.updateUserPresence(user.id, true);
       } catch (updateErr: any) {
         console.error("[LOGIN WARNING] Failed to update user online status:", updateErr?.message || updateErr);
       }
@@ -2026,12 +2026,9 @@ async function startServer() {
     };
 
     await saveSettings(newSettings);
-    const rtdbStatus = queries.getRtdbStatus();
     res.json({
       success: true,
-      settings: mapSettings(newSettings),
-      rtdbSynced: rtdbStatus.available,
-      rtdbReason: rtdbStatus.reason
+      settings: mapSettings(newSettings)
     });
   });
 
@@ -2145,16 +2142,8 @@ async function startServer() {
     if (!title || !message) return res.status(400).json({ error: "Title and message are required" });
 
     const userList = await queries.getUsers();
-    for (const u of userList) {
-      await saveNotification({
-        id: "notif-custom-" + Date.now() + Math.random().toString(36).substring(2, 5),
-        userId: u.id,
-        title,
-        message,
-        read: false,
-        createdAt: new Date().toISOString()
-      });
-    }
+    const userIds = userList.map((u) => u?.id).filter(Boolean);
+    await queries.broadcastNotificationBatch(userIds, { title, message });
 
     res.json({ success: true, message: "Notification sent to all users" });
   }));
@@ -2185,7 +2174,7 @@ async function startServer() {
       createdAt: new Date().toISOString()
     });
 
-    res.json({ success: true, user });
+    res.json({ success: true, user: mapUser({ ...user, kycStatus: newKyc }) });
   }));
 
   // Admin API: Manual Credit User Balance
@@ -2201,7 +2190,7 @@ async function startServer() {
     if (!user) return res.status(404).json({ error: "User not found" });
 
     // Atomic Credit
-    await queries.updateUserBalance(user.id, Number(amount));
+    const updatedUser = await queries.updateUserBalance(user.id, Number(amount));
 
     // Add transaction record for history
     const newTx: Transaction = {
@@ -2227,7 +2216,11 @@ async function startServer() {
         createdAt: new Date().toISOString()
     });
 
-    res.json({ success: true, message: "Balance updated successfully" });
+    res.json({
+      success: true,
+      message: "Balance updated successfully",
+      user: updatedUser ? mapUser(updatedUser) : undefined
+    });
   }));
 
   // API 404 handler
@@ -2238,9 +2231,6 @@ async function startServer() {
 
   // Global Error Handler
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    // Check and automatically self-heal database if malformed or corrupted
-    checkAndHealDatabase(err);
-
     // Only handle API errors
     if (!req.path.startsWith("/api/")) {
       return next(err);
@@ -2314,23 +2304,19 @@ async function startServer() {
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[PANDA PANEL Backend] Server running on http://localhost:${PORT}`);
     setTimeout(() => {
-      queries.hydrateSQLiteFromBackupIfEmpty()
-        .catch(() => {})
-        .finally(() => {
-          runDailyMidnightResetCheck().catch((err) => {
-            console.error("[DAILY RESET BOOT ERROR]", err?.message || err);
-          });
-          scheduleDailyMidnightReset();
-          const driftGuard = setInterval(() => {
-            runDailyMidnightResetCheck().catch(() => {});
-          }, 60_000);
-          if (typeof (driftGuard as any).unref === "function") {
-            (driftGuard as any).unref();
-          }
-          seedAdmin().catch((err) => {
-            console.error("[SEED ERROR] Background admin seed failed:", err?.message || err);
-          });
-        });
+      runDailyMidnightResetCheck().catch((err) => {
+        console.error("[DAILY RESET BOOT ERROR]", err?.message || err);
+      });
+      scheduleDailyMidnightReset();
+      const driftGuard = setInterval(() => {
+        runDailyMidnightResetCheck().catch(() => {});
+      }, 60_000);
+      if (typeof (driftGuard as any).unref === "function") {
+        (driftGuard as any).unref();
+      }
+      seedAdmin().catch((err) => {
+        console.error("[SEED ERROR] Background admin seed failed:", err?.message || err);
+      });
     }, 200);
   });
 }

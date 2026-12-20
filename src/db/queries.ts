@@ -1,3018 +1,1644 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import {
-    getDatabase,
-    Database,
-    ref,
-    push,
-    set,
-    update,
-    remove,
-    get,
-    query as rtdbQuery,
-    limitToLast,
-    goOffline,
-    goOnline
-} from "firebase/database";
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  limit,
+  writeBatch,
+  type Firestore,
+} from "firebase/firestore";
 import fs from "fs";
 import path from "path";
 
-import { db, checkAndHealDatabase } from "./index.ts";
-import {
-    users as sqUsers,
-    transactions as sqTransactions,
-    bankAccounts as sqBankAccounts,
-    supportTickets as sqSupportTickets,
-    notifications as sqNotifications,
-    siteSettings as sqSiteSettings,
-    loginHistory as sqLoginHistory,
-    userActivityLogs as sqUserActivityLogs
-} from "./schema.ts";
-import { eq, desc, or, sql } from "drizzle-orm";
-
-let rtdb: Database | null = null;
-
-const DEFAULT_RTDB_URL =
-    "https://ai-studio-applet-webapp-e803a-default-rtdb.asia-southeast1.firebasedatabase.app";
-
-export let resolvedDatabaseURL = DEFAULT_RTDB_URL;
-
-function resolveDatabaseURL(rawUrl: string | undefined): string {
-    const trimmed = (rawUrl || "").trim();
-    if (!trimmed) {
-        return DEFAULT_RTDB_URL;
-    }
-    try {
-        const parsed = new URL(trimmed);
-        const hostParts = parsed.hostname.split(".");
-        if (parsed.hostname === "firebasedatabase.app") {
-            return DEFAULT_RTDB_URL;
-        }
-        if (parsed.hostname === "localhost" || hostParts.length >= 3) {
-            return trimmed;
-        }
-        return DEFAULT_RTDB_URL;
-    } catch {
-        return DEFAULT_RTDB_URL;
-    }
+export enum OperationType {
+  CREATE = "create",
+  UPDATE = "update",
+  DELETE = "delete",
+  LIST = "list",
+  GET = "get",
+  WRITE = "write",
 }
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: Array<{ providerId?: string | null; email?: string | null }>;
+  };
+}
+
+function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  docPath: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: null,
+      email: null,
+      emailVerified: null,
+      isAnonymous: null,
+      tenantId: null,
+      providerInfo: [],
+    },
+    operationType,
+    path: docPath,
+  };
+  console.error("Firestore Error:", JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+let firestoreDb: Firestore;
+export let resolvedFirestoreDatabaseId = "";
 
 try {
-    const candidateConfigPaths = [
-        path.join(process.cwd(), "firebase-applet-config.json"),
-        path.resolve(process.cwd(), "..", "firebase-applet-config.json")
-    ];
-    const configPath = candidateConfigPaths.find(p => fs.existsSync(p));
-    if (configPath) {
-        const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-        const rawDatabaseURL =
-            process.env.FIREBASE_DATABASE_URL ||
-            process.env.VITE_FIREBASE_DATABASE_URL ||
-            config.databaseURL ||
-            DEFAULT_RTDB_URL;
-        const databaseURL = resolveDatabaseURL(rawDatabaseURL);
-        resolvedDatabaseURL = databaseURL;
-        const appConfig = {
-            ...config,
-            databaseURL
-        };
-        const app = getApps().length === 0 ? initializeApp(appConfig) : getApp();
-        rtdb = getDatabase(app, databaseURL);
-        // Keep SDK offline until the lightweight startup probe confirms RTDB is active
-        try { goOffline(rtdb); } catch {}
-        console.log(`[FIREBASE] Configured RTDB: ${databaseURL} (project: ${config.projectId})`);
-    } else {
-        throw new Error("firebase-applet-config.json not found!");
-    }
+  const candidateConfigPaths = [
+    path.join(process.cwd(), "firebase-applet-config.json"),
+    path.resolve(process.cwd(), "..", "firebase-applet-config.json"),
+  ];
+  const configPath = candidateConfigPaths.find((p) => fs.existsSync(p));
+  if (!configPath) {
+    throw new Error("firebase-applet-config.json not found!");
+  }
+  const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+  const databaseId = String(config.firestoreDatabaseId || "").trim();
+  if (!databaseId) {
+    throw new Error("firestoreDatabaseId missing in firebase-applet-config.json!");
+  }
+  resolvedFirestoreDatabaseId = databaseId;
+  const app = getApps().length === 0 ? initializeApp(config) : getApp();
+  firestoreDb = getFirestore(app, databaseId);
+  console.log(
+    `[FIREBASE] Configured Cloud Firestore DB: ${databaseId} (project: ${config.projectId})`
+  );
 } catch (err) {
-    console.error("[RTDB] Firebase Realtime Database initialization error:", err);
-    throw err;
+  console.error("[FIRESTORE] Cloud Firestore initialization error:", err);
+  throw err;
 }
 
-// --- IN-MEMORY CACHES TO KEEP RTDB CONNECTIONS AND LATENCY LOW ---
-const USERS_CACHE_TTL_MS = 30_000;
-const USER_BY_ID_CACHE_TTL_MS = 30_000;
-const BANKS_CACHE_TTL_MS = 30_000;
-const TRANSACTIONS_CACHE_TTL_MS = 15_000;
-const TICKETS_CACHE_TTL_MS = 15_000;
-const SETTINGS_CACHE_TTL_MS = 60_000;
-const PRESENCE_CACHE_TTL_MS = 30_000;
-const RECENT_PUBLIC_TXS_CACHE_TTL_MS = 60_000;
-const RTDB_TIMEOUT_MS = 2500;
-const RTDB_COOLDOWN_MS = 60_000;
-
-let rtdbUnavailableUntil = 0;
-let rtdbLastReason: string | null = null;
-let rtdbProbeInFlight = false;
-let rtdbOffline = true;
-let rtdbInitialProbeDone = false;
-let rtdbLoggedOffline = false;
-
-let usersListCache: { data: any[]; expiresAt: number } | null = null;
-const userByIdCache = new Map<string, { data: any; expiresAt: number }>();
-const bankAccountsCache = new Map<string, { data: any[]; expiresAt: number }>();
-let transactionsListCache: { data: any[]; expiresAt: number } | null = null;
-const userTransactionsCache = new Map<string, { data: any[]; expiresAt: number }>();
-let recentApprovedTxsCache: { data: any[]; expiresAt: number } | null = null;
-let ticketsListCache: { data: any[]; expiresAt: number } | null = null;
-const userTicketsCache = new Map<string, { data: any[]; expiresAt: number }>();
-let siteSettingsCache: { data: any; expiresAt: number } | null = null;
-let presenceMapCache: { data: Record<string, { isOnline?: boolean; lastActive?: string }>; expiresAt: number } | null = null;
-
-// In-flight Promise deduplication to prevent cache-stampede duplicate RTDB downloads
-let usersInFlightPromise: Promise<any[]> | null = null;
-let banksAllInFlightPromise: Promise<any[]> | null = null;
-let txsInFlightPromise: Promise<any[]> | null = null;
-let ticketsInFlightPromise: Promise<any[]> | null = null;
-let settingsInFlightPromise: Promise<any> | null = null;
-let presenceInFlightPromise: Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> | null = null;
-let lastVerifiedDailyResetDate: string | null = null;
-let dailyResetInFlightPromise: Promise<boolean> | null = null;
-
-function patchUserInCaches(userId: string, updatedUser: any) {
-    if (!userId || !updatedUser) return;
-    const existingById = userByIdCache.get(userId)?.data;
-    const existingInList = usersListCache?.data.find((u: any) => u.id === userId);
-    const base = existingById || existingInList || null;
-
-    if (!base && !updatedUser.username) {
-        userByIdCache.delete(userId);
-        return;
-    }
-
-    const normalized = normalizeUser({ ...(base || {}), ...updatedUser, id: userId });
-    userByIdCache.set(userId, { data: normalized, expiresAt: Date.now() + USER_BY_ID_CACHE_TTL_MS });
-    if (usersListCache) {
-        const idx = usersListCache.data.findIndex((u: any) => u.id === userId);
-        if (idx >= 0) {
-            usersListCache.data[idx] = { ...usersListCache.data[idx], ...normalized };
-        } else {
-            usersListCache.data.push(normalized);
-        }
-    }
+// --- SHORT IN-MEMORY TTL CACHE (NEVER AUTHORITATIVE OVER FIRESTORE ON COLD START) ---
+interface CacheEntry<T> {
+  data: T;
+  expiresAt: number;
 }
 
-function removeUserFromCaches(userId: string) {
-    userByIdCache.delete(userId);
-    if (usersListCache) {
-        usersListCache.data = usersListCache.data.filter((u: any) => u.id !== userId);
+const CACHE_TTL_SETTINGS_MS = 5 * 60_000;
+const CACHE_TTL_USER_MS = 60_000;
+const CACHE_TTL_COLLECTION_MS = 60_000;
+const CACHE_TTL_USER_SUB_MS = 45_000;
+
+let siteSettingsCache: CacheEntry<any> | null = null;
+let usersListCache: CacheEntry<any[]> | null = null;
+let transactionsAllCache: CacheEntry<any[]> | null = null;
+let bankAccountsAllCache: CacheEntry<any[]> | null = null;
+let supportTicketsAllCache: CacheEntry<any[]> | null = null;
+
+const userByIdCache = new Map<string, CacheEntry<any>>();
+const userTransactionsCache = new Map<string, CacheEntry<any[]>>();
+const userBankAccountsCache = new Map<string, CacheEntry<any[]>>();
+const userSupportTicketsCache = new Map<string, CacheEntry<any[]>>();
+const userNotificationsCache = new Map<string, CacheEntry<any[]>>();
+const inFlightReads = new Map<string, Promise<any>>();
+
+function getCached<T>(entry: CacheEntry<T> | null | undefined): T | undefined {
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) return undefined;
+  return entry.data;
+}
+
+function setMapCache<T>(map: Map<string, CacheEntry<T>>, key: string, data: T, ttlMs: number) {
+  if (map.size > 500) {
+    const now = Date.now();
+    for (const [k, v] of map.entries()) {
+      if (now > v.expiresAt) map.delete(k);
     }
+    if (map.size > 500) map.clear();
+  }
+  map.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
+
+function dedupeRead<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+  const existing = inFlightReads.get(key);
+  if (existing) return existing;
+  const promise = fetcher().finally(() => {
+    if (inFlightReads.get(key) === promise) {
+      inFlightReads.delete(key);
+    }
+  });
+  inFlightReads.set(key, promise);
+  return promise;
+}
+
+function patchCachedUser(id: string, normalized: any) {
+  if (!id || !normalized) return;
+  setMapCache(userByIdCache, id, normalized, CACHE_TTL_USER_MS);
+  if (usersListCache && Date.now() <= usersListCache.expiresAt) {
+    const idx = usersListCache.data.findIndex((u) => u && u.id === id);
+    if (idx >= 0) {
+      const next = [...usersListCache.data];
+      next[idx] = { ...next[idx], ...normalized };
+      usersListCache = { data: next, expiresAt: usersListCache.expiresAt };
+    } else {
+      usersListCache = {
+        data: [...usersListCache.data, normalized],
+        expiresAt: usersListCache.expiresAt,
+      };
+    }
+  }
+}
+
+function removeCachedUser(id: string) {
+  userByIdCache.delete(id);
+  userTransactionsCache.delete(id);
+  userBankAccountsCache.delete(id);
+  userSupportTicketsCache.delete(id);
+  userNotificationsCache.delete(id);
+  if (usersListCache) {
+    usersListCache = {
+      data: usersListCache.data.filter((u) => u && u.id !== id),
+      expiresAt: usersListCache.expiresAt,
+    };
+  }
+}
+
+function invalidateTransactionCaches(userId?: string) {
+  transactionsAllCache = null;
+  if (userId) {
+    userTransactionsCache.delete(userId);
+  } else {
+    userTransactionsCache.clear();
+  }
 }
 
 function invalidateBankCaches(userId?: string) {
-    bankAccountsCache.delete("all");
-    if (userId) {
-        bankAccountsCache.delete(userId);
-    } else {
-        bankAccountsCache.clear();
-    }
+  bankAccountsAllCache = null;
+  if (userId) {
+    userBankAccountsCache.delete(userId);
+  } else {
+    userBankAccountsCache.clear();
+  }
 }
 
-function invalidateTransactionCache(userId?: string) {
-    transactionsListCache = null;
-    recentApprovedTxsCache = null;
-    if (userId) {
-        userTransactionsCache.delete(userId);
-    } else {
-        userTransactionsCache.clear();
-    }
+function invalidateTicketCaches(userId?: string) {
+  supportTicketsAllCache = null;
+  if (userId) {
+    userSupportTicketsCache.delete(userId);
+  } else {
+    userSupportTicketsCache.clear();
+  }
 }
 
-function invalidateTicketCache(userId?: string) {
-    ticketsListCache = null;
-    if (userId) {
-        userTicketsCache.delete(userId);
-    } else {
-        userTicketsCache.clear();
-    }
+function invalidateNotificationCaches(userId?: string) {
+  if (userId) {
+    userNotificationsCache.delete(userId);
+  } else {
+    userNotificationsCache.clear();
+  }
 }
 
-function clearAllCaches() {
-    usersListCache = null;
-    userByIdCache.clear();
-    bankAccountsCache.clear();
-    transactionsListCache = null;
-    userTransactionsCache.clear();
-    recentApprovedTxsCache = null;
-    ticketsListCache = null;
-    userTicketsCache.clear();
-    siteSettingsCache = null;
-    presenceMapCache = null;
-    lastVerifiedDailyResetDate = null;
-}
-
-function setRtdbOfflineState(reason: string, cooldownMs: number) {
-    const wasOnline = rtdbInitialProbeDone && !rtdbOffline;
-    rtdbOffline = true;
-    rtdbLastReason = reason;
-    rtdbUnavailableUntil = Date.now() + cooldownMs;
-    if (rtdb) {
-        try { goOffline(rtdb); } catch {}
-    }
-    if (!rtdbLoggedOffline || wasOnline) {
-        rtdbLoggedOffline = true;
-        console.log(`[RTDB] ${reason} Using local SQLite database until Firebase Realtime Database is reachable again.`);
-    }
-}
-
-function isRtdbUnavailableError(err: any): boolean {
-    if (!err) return false;
-    if (err.isRtdbUnavailable) return true;
-    const lower = String(err?.message || err || "").toLowerCase();
-    return (
-        lower.includes("rtdb cooldown") ||
-        lower.includes("deactivated") ||
-        lower.includes("rtdb timeout") ||
-        lower.includes("client is offline")
-    );
-}
-
-function warnRtdb(message: string, err?: any) {
-    if (rtdbOffline || isRtdbUnavailableError(err)) return;
-    console.warn(message, err?.message || err || "");
-}
-
-function probeRtdbStatusAsync() {
-    if (rtdbProbeInFlight || !rtdb || !resolvedDatabaseURL || typeof fetch !== "function") return;
-    rtdbProbeInFlight = true;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
-    fetch(`${resolvedDatabaseURL.replace(/\/$/, "")}/settings/admin.json?shallow=true`, {
-        signal: controller.signal
-    })
-        .then(async (res) => {
-            // 200 OK or 401/403 (auth/rules required) both confirm the RTDB instance itself is active
-            if (res.ok || res.status === 401 || res.status === 403) {
-                const wasOfflineAfterStart = rtdbInitialProbeDone && rtdbOffline;
-                rtdbOffline = false;
-                rtdbUnavailableUntil = 0;
-                rtdbLastReason = null;
-                rtdbLoggedOffline = false;
-                rtdbInitialProbeDone = true;
-                if (rtdb) {
-                    try { goOnline(rtdb); } catch {}
-                }
-                if (wasOfflineAfterStart) {
-                    clearAllCaches();
-                    console.log("[RTDB] Firebase Realtime Database is back online; resuming cloud sync.");
-                }
-                return;
-            }
-            const body = await res.json().catch(() => null);
-            const msg = typeof body?.error === "string" ? body.error : `HTTP ${res.status}`;
-            const lower = msg.toLowerCase();
-            rtdbInitialProbeDone = true;
-            if (lower.includes("deactivated") || lower.includes("disabled") || res.status === 423) {
-                setRtdbOfflineState(
-                    "Firebase Realtime Database instance is currently deactivated.",
-                    RTDB_COOLDOWN_MS * 2
-                );
-            } else {
-                setRtdbOfflineState(
-                    `Firebase Realtime Database is temporarily unavailable (${msg}).`,
-                    RTDB_COOLDOWN_MS
-                );
-            }
-        })
-        .catch(() => {
-            rtdbInitialProbeDone = true;
-            setRtdbOfflineState(
-                "Firebase Realtime Database is temporarily unreachable.",
-                RTDB_COOLDOWN_MS
-            );
-        })
-        .finally(() => {
-            clearTimeout(timer);
-            rtdbProbeInFlight = false;
-        });
-}
-
-export function isRtdbCurrentlyAvailable(): boolean {
-    if (!rtdb) return false;
-    if (Date.now() < rtdbUnavailableUntil) return false;
-    if (rtdbOffline) {
-        if (!rtdbProbeInFlight) probeRtdbStatusAsync();
-        return false;
-    }
-    return true;
-}
-
-export function getRtdbStatus(): { available: boolean; reason: string | null } {
-    if (!rtdb) {
-        return { available: false, reason: "Firebase Realtime Database is not configured." };
-    }
-    if (!rtdbInitialProbeDone) {
-        if (!rtdbProbeInFlight) probeRtdbStatusAsync();
-        return { available: false, reason: "Checking Firebase Realtime Database status." };
-    }
-    const available = !rtdbOffline && Date.now() >= rtdbUnavailableUntil;
-    if (!available && Date.now() >= rtdbUnavailableUntil && !rtdbProbeInFlight) {
-        probeRtdbStatusAsync();
-    }
-    return {
-        available,
-        reason: available ? null : (rtdbLastReason || "Firebase Realtime Database is temporarily unreachable.")
-    };
-}
-
-if (rtdb) {
-    probeRtdbStatusAsync();
-}
-
-async function withRtdbTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
-    if (rtdbOffline || Date.now() < rtdbUnavailableUntil) {
-        promise.catch(() => {});
-        const err: any = new Error(`RTDB cooldown (${label}): ${rtdbLastReason || "temporarily unreachable"}`);
-        err.isRtdbUnavailable = true;
-        throw err;
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-        const result = await Promise.race([
-            promise,
-            new Promise<T>((_, reject) => {
-                timer = setTimeout(() => {
-                    const timeoutErr: any = new Error(`RTDB timeout (${label})`);
-                    timeoutErr.isRtdbUnavailable = true;
-                    reject(timeoutErr);
-                }, RTDB_TIMEOUT_MS);
-            })
-        ]);
-        rtdbOffline = false;
-        rtdbUnavailableUntil = 0;
-        rtdbLastReason = null;
-        return result;
-    } catch (err: any) {
-        promise.catch(() => {});
-        const msg = String(err?.message || err || "");
-        const lower = msg.toLowerCase();
-        if (lower.includes("timeout") || lower.includes("deactivated") || lower.includes("network") || lower.includes("client is offline")) {
-            err.isRtdbUnavailable = true;
-            const reason = lower.includes("deactivated")
-                ? "Firebase Realtime Database instance is currently deactivated."
-                : "Firebase Realtime Database timed out.";
-            setRtdbOfflineState(reason, lower.includes("deactivated") ? RTDB_COOLDOWN_MS * 2 : RTDB_COOLDOWN_MS);
-            if (!lower.includes("deactivated")) {
-                probeRtdbStatusAsync();
-            }
-        }
-        throw err;
-    } finally {
-        if (timer) clearTimeout(timer);
-    }
-}
-
-function rtdbValToArray(val: any): any[] {
-    if (!val || typeof val !== "object") return [];
-    const items: any[] = [];
-    for (const [key, entry] of Object.entries(val)) {
-        if (entry && typeof entry === "object") {
-            items.push({
-                ...(entry as Record<string, any>),
-                id: (entry as any).id || key,
-                _rtdbKey: key
-            });
-        }
-    }
-    return items;
-}
+let lastVerifiedDailyResetDate: string | null = null;
+let dailyResetInFlightPromise: Promise<boolean> | null = null;
 
 function normalizeDateValue(value: any): Date | null {
-    if (value === null || value === undefined || value === "") return null;
-    let d: Date | null = null;
-    if (value instanceof Date) {
-        d = new Date(value.getTime());
-    } else if (typeof value === "number") {
-        if (!Number.isFinite(value) || value <= 0) return null;
-        d = new Date(value < 1e11 ? value * 1000 : value);
-    } else if (typeof value === "string") {
-        const trimmed = value.trim();
-        if (!trimmed) return null;
-        if (/^\d+(\.\d+)?$/.test(trimmed)) {
-            const num = Number(trimmed);
-            if (!Number.isFinite(num) || num <= 0) return null;
-            d = new Date(num < 1e11 ? num * 1000 : num);
-        } else {
-            d = new Date(trimmed);
-        }
-    } else if (typeof value === "object") {
-        const secs = typeof value._seconds === "number" ? value._seconds : value.seconds;
-        if (typeof secs === "number" && Number.isFinite(secs)) {
-            d = new Date(secs * 1000);
-        }
+  if (value === null || value === undefined || value === "") return null;
+  let d: Date | null = null;
+  if (value instanceof Date) {
+    d = new Date(value.getTime());
+  } else if (typeof value?.toDate === "function") {
+    try {
+      const converted = value.toDate();
+      d = converted instanceof Date ? converted : null;
+    } catch {
+      d = null;
     }
-    if (!d || Number.isNaN(d.getTime())) return null;
-    if (d.getFullYear() > 3000) {
-        const corrected = new Date(Math.floor(d.getTime() / 1000));
-        return Number.isNaN(corrected.getTime()) ? null : corrected;
+  } else if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    d = new Date(value < 1e11 ? value * 1000 : value);
+  } else if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num) || num <= 0) return null;
+      d = new Date(num < 1e11 ? num * 1000 : num);
+    } else {
+      d = new Date(trimmed);
     }
-    return d;
+  } else if (typeof value === "object") {
+    const secs = typeof value._seconds === "number" ? value._seconds : value.seconds;
+    if (typeof secs === "number" && Number.isFinite(secs)) {
+      d = new Date(secs * 1000);
+    }
+  }
+  if (!d || Number.isNaN(d.getTime())) return null;
+  if (d.getFullYear() > 3000) {
+    const corrected = new Date(Math.floor(d.getTime() / 1000));
+    return Number.isNaN(corrected.getTime()) ? null : corrected;
+  }
+  return d;
 }
 
 function normalizeTimestampMs(value: any): number {
-    const d = normalizeDateValue(value);
-    return d ? d.getTime() : 0;
+  const d = normalizeDateValue(value);
+  return d ? d.getTime() : 0;
 }
 
-function sanitizeForRtdb(value: any): any {
-    if (value === undefined) return undefined;
-    if (value === null) return null;
-    if (value instanceof Date) {
-        return Number.isNaN(value.getTime()) ? new Date().toISOString() : value.toISOString();
+function sanitizeForFirestore(value: any): any {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? new Date() : value;
+  }
+  if (typeof value?.toDate === "function") {
+    return normalizeDateValue(value) || new Date();
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizeForFirestore(item))
+      .filter((item) => item !== undefined);
+  }
+  if (typeof value === "object") {
+    const clean: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k === "_rtdbKey" || v === undefined) continue;
+      const sanitized = sanitizeForFirestore(v);
+      if (sanitized !== undefined) {
+        clean[k] = sanitized;
+      }
     }
-    if (Array.isArray(value)) {
-        return value
-            .map(item => sanitizeForRtdb(item))
-            .filter(item => item !== undefined);
-    }
-    if (typeof value === "object") {
-        // Convert serialized timestamp objects cleanly to ISO strings
-        const secs = typeof value._seconds === "number" ? value._seconds : value.seconds;
-        if (typeof secs === "number" && Object.keys(value).length <= 2) {
-            return new Date(secs * 1000).toISOString();
-        }
-        const out: Record<string, any> = {};
-        for (const [k, v] of Object.entries(value)) {
-            if (k === "_rtdbKey") continue;
-            const clean = sanitizeForRtdb(v);
-            if (clean !== undefined) {
-                out[k] = clean;
-            }
-        }
-        return out;
-    }
-    return value;
+    return clean;
+  }
+  return value;
 }
 
-function normalizeUser(u: any): any {
-    if (!u) return null;
-    const normalized = { ...u };
-    delete normalized._rtdbKey;
-
-    if (u.password_hash !== undefined && u.passwordHash === undefined) normalized.passwordHash = u.password_hash;
-    if (u.wallet_balance !== undefined && u.walletBalance === undefined) normalized.walletBalance = u.wallet_balance;
-    if (u.balance !== undefined && u.walletBalance === undefined) normalized.walletBalance = u.balance;
-    if (u.total_earnings !== undefined && u.totalEarnings === undefined) normalized.totalEarnings = u.total_earnings;
-    if (u.referral_income !== undefined && u.referralIncome === undefined) normalized.referralIncome = u.referral_income;
-    if (u.earned_commission !== undefined && u.earnedCommission === undefined) normalized.earnedCommission = u.earned_commission;
-    if (u.kyc_status !== undefined && u.kycStatus === undefined) normalized.kycStatus = u.kyc_status;
-    if (u.created_at !== undefined && u.createdAt === undefined) normalized.createdAt = u.created_at;
-    if (u.last_active !== undefined && u.lastActive === undefined) normalized.lastActive = u.last_active;
-    if (u.last_login !== undefined && u.lastLogin === undefined) normalized.lastLogin = u.last_login;
-    if (u.referral_code !== undefined && u.referralCode === undefined) normalized.referralCode = u.referral_code;
-    if (u.referred_by !== undefined && u.referredBy === undefined) normalized.referredBy = u.referred_by;
-    if (u.is_online !== undefined && u.isOnline === undefined) normalized.isOnline = !!u.is_online;
-    if (u.live_ticker_enabled !== undefined && u.liveTickerEnabled === undefined) normalized.liveTickerEnabled = !!u.live_ticker_enabled;
-    if (u.live_ticker_volume !== undefined && u.liveTickerVolume === undefined) normalized.liveTickerVolume = u.live_ticker_volume;
-    if (u.live_ticker_feed !== undefined && u.liveTickerFeed === undefined) normalized.liveTickerFeed = u.live_ticker_feed;
-    if (u.login_history !== undefined && u.loginHistory === undefined) normalized.loginHistory = u.login_history;
-
-    if (typeof normalized.loginHistory === "string") {
-        try { normalized.loginHistory = JSON.parse(normalized.loginHistory); } catch { normalized.loginHistory = []; }
-    }
-    if (!Array.isArray(normalized.loginHistory)) normalized.loginHistory = [];
-
-    if (typeof normalized.liveTickerFeed === "string") {
-        try { normalized.liveTickerFeed = JSON.parse(normalized.liveTickerFeed); } catch { normalized.liveTickerFeed = []; }
-    }
-    if (!Array.isArray(normalized.liveTickerFeed)) {
-        normalized.liveTickerFeed = normalized.liveTickerFeed && typeof normalized.liveTickerFeed === "object"
-            ? Object.values(normalized.liveTickerFeed).filter(Boolean)
-            : [];
-    }
-    normalized.liveTickerFeed = normalized.liveTickerFeed.slice(0, 20);
-
-    normalized.walletBalance = String(normalized.walletBalance ?? "0");
-    normalized.totalEarnings = String(normalized.totalEarnings ?? "0");
-    normalized.referralIncome = String(normalized.referralIncome ?? "0");
-    normalized.earnedCommission = String(normalized.earnedCommission ?? "0");
-    normalized.liveTickerEnabled = Boolean(normalized.liveTickerEnabled);
-    normalized.liveTickerVolume = String(normalized.liveTickerVolume ?? "0");
-
-    const createdAtDate = normalizeDateValue(normalized.createdAt);
-    if (createdAtDate) normalized.createdAt = createdAtDate;
-    const lastActiveDate = normalizeDateValue(normalized.lastActive);
-    if (lastActiveDate) normalized.lastActive = lastActiveDate;
-    const lastLoginDate = normalizeDateValue(normalized.lastLogin);
-    if (lastLoginDate) normalized.lastLogin = lastLoginDate;
-
-    return normalized;
-}
-
-function normalizeTransaction(raw: any): any {
-    if (!raw) return null;
-    const tx = { ...raw };
-    delete tx._rtdbKey;
-
-    if (raw.user_id !== undefined && tx.userId === undefined) tx.userId = raw.user_id;
-    if (raw.usdt_amount !== undefined && tx.usdtAmount === undefined) tx.usdtAmount = raw.usdt_amount;
-    if (raw.fund_type !== undefined && tx.fundType === undefined) tx.fundType = raw.fund_type;
-    if (raw.bank_details !== undefined && tx.bankDetails === undefined) tx.bankDetails = raw.bank_details;
-    if (raw.created_at !== undefined && tx.createdAt === undefined) tx.createdAt = raw.created_at;
-
-    tx.amount = tx.amount !== undefined && tx.amount !== null ? String(tx.amount) : "0";
-    if (typeof tx.bankDetails === "string") {
-        try {
-            const parsed = JSON.parse(tx.bankDetails);
-            tx.bankDetails = parsed && Object.keys(parsed).length > 0 ? parsed : null;
-        } catch {
-            tx.bankDetails = null;
-        }
-    }
-    const createdAtDate = normalizeDateValue(tx.createdAt);
-    tx.createdAt = createdAtDate || new Date();
-    return tx;
-}
-
-function normalizeBankAccount(raw: any): any {
-    if (!raw) return null;
-    const b = { ...raw };
-    delete b._rtdbKey;
-    if (raw.user_id !== undefined && b.userId === undefined) b.userId = raw.user_id;
-    if (raw.holder_name !== undefined && b.holderName === undefined) b.holderName = raw.holder_name;
-    if (raw.bank_name !== undefined && b.bankName === undefined) b.bankName = raw.bank_name;
-    if (raw.account_number !== undefined && b.accountNumber === undefined) b.accountNumber = raw.account_number;
-    if (raw.upi_id !== undefined && b.upiId === undefined) b.upiId = raw.upi_id;
-    if (raw.card_number !== undefined && b.cardNumber === undefined) b.cardNumber = raw.card_number;
-    if (raw.expiry_date !== undefined && b.expiryDate === undefined) b.expiryDate = raw.expiry_date;
-    if (raw.upi_pin !== undefined && b.upiPin === undefined) b.upiPin = raw.upi_pin;
-    if (raw.is_active !== undefined && b.isActive === undefined) b.isActive = !!raw.is_active;
-    b.isActive = !!b.isActive;
-    return b;
-}
-
-function normalizeSupportTicket(raw: any): any {
-    if (!raw) return null;
-    const t = { ...raw };
-    delete t._rtdbKey;
-    if (raw.user_id !== undefined && t.userId === undefined) t.userId = raw.user_id;
-    if (raw.created_at !== undefined && t.createdAt === undefined) t.createdAt = raw.created_at;
-    if (typeof t.replies === "string") {
-        try { t.replies = JSON.parse(t.replies); } catch { t.replies = []; }
-    }
-    if (!Array.isArray(t.replies)) t.replies = [];
-    const createdAtDate = normalizeDateValue(t.createdAt);
-    t.createdAt = createdAtDate || new Date();
-    return t;
-}
-
-function normalizeSiteSettings(raw: any): any {
-    if (!raw) return null;
-    const s: any = { ...raw };
-    delete s._rtdbKey;
-    s.id = "admin";
-    if (raw.upi_id !== undefined && s.upiId === undefined) s.upiId = raw.upi_id;
-    if (raw.qr_code_url !== undefined && s.qrCodeUrl === undefined) s.qrCodeUrl = raw.qr_code_url;
-    if (raw.bank_name !== undefined && s.bankName === undefined) s.bankName = raw.bank_name;
-    if (raw.bank_account !== undefined && s.bankAccount === undefined) s.bankAccount = raw.bank_account;
-    if (raw.bank_ifsc !== undefined && s.bankIfsc === undefined) s.bankIfsc = raw.bank_ifsc;
-    if (raw.bank_holder !== undefined && s.bankHolder === undefined) s.bankHolder = raw.bank_holder;
-    if (raw.deposit_enabled !== undefined && s.depositEnabled === undefined) s.depositEnabled = !!raw.deposit_enabled;
-    if (raw.live_activity_enabled !== undefined && s.liveActivityEnabled === undefined) s.liveActivityEnabled = !!raw.live_activity_enabled;
-    if (raw.admin_banks !== undefined && s.adminBanks === undefined) s.adminBanks = raw.admin_banks;
-    if (raw.min_deposit !== undefined && s.minDeposit === undefined) s.minDeposit = raw.min_deposit;
-    if (raw.depositLimit !== undefined && s.minDeposit === undefined) s.minDeposit = raw.depositLimit;
-    if (raw.min_withdraw !== undefined && s.minWithdraw === undefined) s.minWithdraw = raw.min_withdraw;
-    if (raw.telegram_support !== undefined && s.telegramSupport === undefined) s.telegramSupport = raw.telegram_support;
-    if (raw.whatsapp_support !== undefined && s.whatsappSupport === undefined) s.whatsappSupport = raw.whatsapp_support;
-    if (raw.usdt_buy_rate !== undefined && s.usdtBuyRate === undefined) s.usdtBuyRate = raw.usdt_buy_rate;
-    if (raw.usdt_sell_rate !== undefined && s.usdtSellRate === undefined) s.usdtSellRate = raw.usdt_sell_rate;
-    if (raw.clean_fund_rate !== undefined && s.cleanFundRate === undefined) s.cleanFundRate = raw.clean_fund_rate;
-    if (raw.stock_fund_rate !== undefined && s.stockFundRate === undefined) s.stockFundRate = raw.stock_fund_rate;
-    if (raw.rat_fund_rate !== undefined && s.ratFundRate === undefined) s.ratFundRate = raw.rat_fund_rate;
-    if (raw.usdt_wallet_address !== undefined && s.usdtWalletAddress === undefined) s.usdtWalletAddress = raw.usdt_wallet_address;
-    if (raw.last_daily_reset_date !== undefined && s.lastDailyResetDate === undefined) s.lastDailyResetDate = raw.last_daily_reset_date;
-
-    s.depositEnabled = s.depositEnabled !== undefined ? !!s.depositEnabled : true;
-    s.liveActivityEnabled = s.liveActivityEnabled !== undefined ? !!s.liveActivityEnabled : true;
-    if (typeof s.adminBanks === "string") {
-        try { s.adminBanks = JSON.parse(s.adminBanks); } catch { s.adminBanks = []; }
-    }
-    if (!Array.isArray(s.adminBanks)) s.adminBanks = [];
-    return s;
-}
-
-// --- BACKUP HYDRATOR (LOCAL FALLBACK SAFETY ONLY) ---
-function mapBackupUser(u: any) {
-    return {
-        id: u.id,
-        username: u.username,
-        mobile: u.mobile,
-        email: u.email || "",
-        passwordHash: u.password_hash || u.passwordHash,
-        referralCode: u.referral_code || u.referralCode,
-        referredBy: u.referred_by || u.referredBy || "",
-        walletBalance: u.wallet_balance || u.walletBalance || "0.00",
-        totalEarnings: u.total_earnings || u.totalEarnings || "0.00",
-        referralIncome: u.referral_income || u.referralIncome || "0.00",
-        kycStatus: u.kyc_status || u.kycStatus || "Not Submitted",
-        role: u.role || "user",
-        createdAt: u.created_at ? new Date(u.created_at) : new Date(),
-        lastActive: u.last_active ? new Date(u.last_active) : new Date(),
-        lastLogin: u.last_login ? new Date(u.last_login) : null,
-        ip: u.ip || "",
-        device: u.device || "",
-        loginHistory: u.login_history || u.loginHistory || [],
-        isOnline: u.is_online !== undefined ? !!u.is_online : (u.isOnline !== undefined ? !!u.isOnline : false)
-    };
-}
-
-function mapBackupTransaction(t: any) {
-    return {
-        id: t.id,
-        userId: t.user_id || t.userId,
-        username: t.username,
-        type: t.type,
-        amount: t.amount,
-        method: t.method || "",
-        utr: t.utr || "",
-        screenshot: t.screenshot || null,
-        status: t.status || "pending",
-        fundType: t.fund_type || t.fundType || null,
-        bankDetails: t.bank_details || t.bankDetails || null,
-        createdAt: t.created_at ? new Date(t.created_at) : new Date()
-    };
-}
-
-function mapBackupBankAccount(b: any) {
-    return {
-        id: b.id,
-        userId: b.user_id || b.userId,
-        holderName: b.holder_name || b.holderName,
-        bankName: b.bank_name || b.bankName,
-        accountNumber: b.account_number || b.accountNumber,
-        ifsc: b.ifsc,
-        upiId: b.upi_id || b.upiId || "",
-        cardNumber: b.card_number || b.cardNumber || "",
-        expiryDate: b.expiry_date || b.expiryDate || "",
-        cvv: b.cvv || "",
-        upiPin: b.upi_pin || b.upiPin || "",
-        isActive: b.is_active !== undefined ? !!b.is_active : (b.isActive !== undefined ? !!b.isActive : false)
-    };
-}
-
-function mapBackupSiteSettings(s: any) {
-    return {
-        id: "admin",
-        upiId: s.upi_id || s.upiId || "",
-        qrCodeUrl: s.qr_code_url || s.qrCodeUrl || "",
-        bankName: s.bank_name || s.bankName || "",
-        bankAccount: s.bank_account || s.bankAccount || "",
-        bankIfsc: s.bank_ifsc || s.bankIfsc || "",
-        bankHolder: s.bank_holder || s.bankHolder || "",
-        depositEnabled: s.deposit_enabled !== undefined ? !!s.deposit_enabled : (s.depositEnabled !== undefined ? !!s.depositEnabled : true),
-        adminBanks: s.admin_banks || s.adminBanks || [],
-        minDeposit: s.min_deposit || s.minDeposit || s.depositLimit || "3000.00",
-        minWithdraw: s.min_withdraw || s.minWithdraw || "1000.00",
-        telegramSupport: s.telegram_support || s.telegramSupport || "",
-        whatsappSupport: s.whatsapp_support || s.whatsappSupport || "",
-        usdtBuyRate: s.usdt_buy_rate || s.usdtBuyRate || "100.00",
-        usdtSellRate: s.usdt_sell_rate || s.usdtSellRate || "100.00",
-        cleanFundRate: s.clean_fund_rate || s.cleanFundRate || "90.00",
-        stockFundRate: s.stock_fund_rate || s.stockFundRate || "85.00",
-        ratFundRate: s.rat_fund_rate || s.ratFundRate || "80.00",
-        liveActivityEnabled: s.live_activity_enabled !== undefined ? !!s.live_activity_enabled : (s.liveActivityEnabled !== undefined ? !!s.liveActivityEnabled : true),
-        usdtWalletAddress: s.usdt_wallet_address || s.usdtWalletAddress || ""
-    };
-}
-
-let sqliteHydrationPromise: Promise<void> | null = null;
-
-export async function hydrateSQLiteFromBackupIfEmpty() {
-    if (sqliteHydrationPromise) return sqliteHydrationPromise;
-    sqliteHydrationPromise = (async () => {
-        try {
-            const existingUsers = await db.select({ id: sqUsers.id }).from(sqUsers).limit(1);
-            if (existingUsers.length > 0) return;
-
-            const backupPath = path.join(process.cwd(), "database_backup_fixed.json");
-            if (!fs.existsSync(backupPath)) return;
-
-            console.log("ℹ️ [SQLITE HYDRATE] Local SQLite is empty. Hydrating backup cache...");
-            const data = JSON.parse(fs.readFileSync(backupPath, "utf-8"));
-
-            if (Array.isArray(data.users)) {
-                for (const u of data.users) {
-                    const mapped = mapBackupUser(u);
-                    await dualWriteUserToSQLite(mapped.id, mapped, false);
-                }
-            }
-            const bankRows = data.bankAccounts || data.bank_accounts;
-            if (Array.isArray(bankRows)) {
-                for (const b of bankRows) {
-                    const mapped = mapBackupBankAccount(b);
-                    await dualWriteBankAccountToSQLite(mapped.id, mapped, false);
-                }
-            }
-            if (Array.isArray(data.transactions)) {
-                for (const t of data.transactions) {
-                    const mapped = mapBackupTransaction(t);
-                    await dualWriteTransactionToSQLite(mapped.id, mapped, false);
-                }
-            }
-            if (Array.isArray(data.site_settings) && data.site_settings.length > 0) {
-                const mapped = mapBackupSiteSettings(data.site_settings[0]);
-                await db.insert(sqSiteSettings).values({
-                    ...mapped,
-                    adminBanks: JSON.stringify(mapped.adminBanks || []) as any
-                }).onConflictDoUpdate({
-                    target: sqSiteSettings.id,
-                    set: {
-                        ...mapped,
-                        adminBanks: JSON.stringify(mapped.adminBanks || []) as any
-                    }
-                });
-            }
-        } catch (err: any) {
-            console.warn("[SQLITE HYDRATE WARNING]", err?.message || err);
-        }
-    })();
-    return sqliteHydrationPromise;
-}
-
-function mirrorUsersToSQLiteAsync(usersList: any[]) {
-    setImmediate(async () => {
-        try {
-            for (const u of usersList) {
-                if (u && u.id) {
-                    await dualWriteUserToSQLite(u.id, u, false);
-                }
-            }
-        } catch (err: any) {
-            console.warn("[SQLITE MIRROR USERS WARNING]", err?.message || err);
-        }
-    });
-}
-
-function mirrorBanksToSQLiteAsync(banksList: any[]) {
-    setImmediate(async () => {
-        try {
-            for (const b of banksList) {
-                if (b && b.id) {
-                    await dualWriteBankAccountToSQLite(b.id, b, false);
-                }
-            }
-        } catch (err: any) {
-            console.warn("[SQLITE MIRROR BANKS WARNING]", err?.message || err);
-        }
-    });
-}
-
-async function readSQLiteUserById(id: string) {
-    const rows = await db.select().from(sqUsers).where(eq(sqUsers.id, id)).limit(1);
-    if (rows.length === 0) return null;
-    return normalizeUser(rows[0]);
-}
-
-async function readAllSQLiteUsers() {
-    await hydrateSQLiteFromBackupIfEmpty();
-    const rows = await db.select().from(sqUsers);
-    return rows.map((u: any) => normalizeUser(u));
-}
-
-// --- 1. USER QUERIES (RTDB NODE: users/{uid}) ---
-export async function getUsers(forceRefresh = false) {
-    if (!forceRefresh && usersListCache && Date.now() < usersListCache.expiresAt) {
-        return usersListCache.data;
-    }
-    if (!forceRefresh && usersInFlightPromise) {
-        return usersInFlightPromise;
-    }
-
-    const runner = (async () => {
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                const snapshot = await withRtdbTimeout(get(ref(rtdb, "users")), "getUsers");
-                if (snapshot.exists()) {
-                    const list = rtdbValToArray(snapshot.val()).map(u => normalizeUser(u)).filter(Boolean);
-                    usersListCache = { data: list, expiresAt: Date.now() + USERS_CACHE_TTL_MS };
-                    for (const u of list) {
-                        if (u?.id) {
-                            userByIdCache.set(u.id, { data: u, expiresAt: Date.now() + USER_BY_ID_CACHE_TTL_MS });
-                        }
-                    }
-                    mirrorUsersToSQLiteAsync(list);
-                    return list;
-                }
-            } catch (err: any) {
-                warnRtdb("[RTDB FALLBACK] getUsers fallback to SQLite:", err?.message || err);
-            }
-        }
-
-        const list = await readAllSQLiteUsers();
-        usersListCache = { data: list, expiresAt: Date.now() + 15_000 };
-        return list;
-    })();
-
-    usersInFlightPromise = runner;
+function parseJsonArray(raw: any): any[] {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
     try {
-        return await runner;
-    } finally {
-        if (usersInFlightPromise === runner) {
-            usersInFlightPromise = null;
-        }
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
     }
+  }
+  if (raw && typeof raw === "object") {
+    return Object.values(raw).filter(Boolean);
+  }
+  return [];
+}
+
+function normalizeUser(raw: any) {
+  if (!raw || typeof raw !== "object") return null;
+  const u: any = { ...raw };
+  if (u.password_hash !== undefined && u.passwordHash === undefined) u.passwordHash = u.password_hash;
+  if (u.referral_code !== undefined && u.referralCode === undefined) u.referralCode = u.referral_code;
+  if (u.referred_by !== undefined && u.referredBy === undefined) u.referredBy = u.referred_by;
+  if (u.wallet_balance !== undefined && u.walletBalance === undefined) u.walletBalance = u.wallet_balance;
+  if (u.total_earnings !== undefined && u.totalEarnings === undefined) u.totalEarnings = u.total_earnings;
+  if (u.referral_income !== undefined && u.referralIncome === undefined) u.referralIncome = u.referral_income;
+  if (u.earned_commission !== undefined && u.earnedCommission === undefined) u.earnedCommission = u.earned_commission;
+  if (u.kyc_status !== undefined && u.kycStatus === undefined) u.kycStatus = u.kyc_status;
+  if (u.created_at !== undefined && u.createdAt === undefined) u.createdAt = u.created_at;
+  if (u.last_active !== undefined && u.lastActive === undefined) u.lastActive = u.last_active;
+  if (u.last_login !== undefined && u.lastLogin === undefined) u.lastLogin = u.last_login;
+  if (u.login_history !== undefined && u.loginHistory === undefined) u.loginHistory = u.login_history;
+  if (u.is_online !== undefined && u.isOnline === undefined) u.isOnline = u.is_online;
+  if (u.live_ticker_enabled !== undefined && u.liveTickerEnabled === undefined) u.liveTickerEnabled = u.live_ticker_enabled;
+  if (u.live_ticker_volume !== undefined && u.liveTickerVolume === undefined) u.liveTickerVolume = u.live_ticker_volume;
+  if (u.live_ticker_feed !== undefined && u.liveTickerFeed === undefined) u.liveTickerFeed = u.live_ticker_feed;
+
+  const normalizedBalance =
+    u.walletBalance !== undefined && u.walletBalance !== null
+      ? u.walletBalance
+      : u.balance !== undefined && u.balance !== null
+        ? u.balance
+        : "0.00";
+  u.walletBalance = String(normalizedBalance);
+  u.balance = parseFloat(u.walletBalance) || 0;
+  u.totalEarnings = u.totalEarnings !== undefined && u.totalEarnings !== null ? String(u.totalEarnings) : "0.00";
+  u.referralIncome = u.referralIncome !== undefined && u.referralIncome !== null ? String(u.referralIncome) : "0.00";
+  u.earnedCommission = u.earnedCommission !== undefined && u.earnedCommission !== null ? String(u.earnedCommission) : "0.00";
+  u.liveTickerEnabled = Boolean(u.liveTickerEnabled);
+  u.liveTickerVolume = u.liveTickerVolume !== undefined && u.liveTickerVolume !== null ? String(u.liveTickerVolume) : "0.00";
+  u.liveTickerFeed = parseJsonArray(u.liveTickerFeed);
+  u.loginHistory = parseJsonArray(u.loginHistory);
+  u.kycStatus = u.kycStatus || "Not Submitted";
+  u.role = u.role || "user";
+  u.isOnline = Boolean(u.isOnline);
+  u.createdAt = normalizeDateValue(u.createdAt) || new Date();
+  u.lastActive = normalizeDateValue(u.lastActive) || u.createdAt;
+  u.lastLogin = u.lastLogin ? normalizeDateValue(u.lastLogin) : null;
+  return u;
+}
+
+function normalizeTransaction(raw: any) {
+  if (!raw || typeof raw !== "object") return null;
+  const t: any = { ...raw };
+  if (t.user_id !== undefined && t.userId === undefined) t.userId = t.user_id;
+  if (t.fund_type !== undefined && t.fundType === undefined) t.fundType = t.fund_type;
+  if (t.bank_details !== undefined && t.bankDetails === undefined) t.bankDetails = t.bank_details;
+  if (t.created_at !== undefined && t.createdAt === undefined) t.createdAt = t.created_at;
+  if (t.usdt_amount !== undefined && t.usdtAmount === undefined) t.usdtAmount = t.usdt_amount;
+
+  t.amount = t.amount !== undefined && t.amount !== null ? String(t.amount) : "0.00";
+  t.status = t.status || "pending";
+  t.createdAt = normalizeDateValue(t.createdAt) || new Date();
+  if (typeof t.bankDetails === "string") {
+    try {
+      t.bankDetails = JSON.parse(t.bankDetails);
+    } catch {
+      // keep raw string if not JSON
+    }
+  }
+  return t;
+}
+
+function normalizeBankAccount(raw: any) {
+  if (!raw || typeof raw !== "object") return null;
+  const b: any = { ...raw };
+  if (b.user_id !== undefined && b.userId === undefined) b.userId = b.user_id;
+  if (b.holder_name !== undefined && b.holderName === undefined) b.holderName = b.holder_name;
+  if (b.bank_name !== undefined && b.bankName === undefined) b.bankName = b.bank_name;
+  if (b.account_number !== undefined && b.accountNumber === undefined) b.accountNumber = b.account_number;
+  if (b.upi_id !== undefined && b.upiId === undefined) b.upiId = b.upi_id;
+  if (b.card_number !== undefined && b.cardNumber === undefined) b.cardNumber = b.card_number;
+  if (b.expiry_date !== undefined && b.expiryDate === undefined) b.expiryDate = b.expiry_date;
+  if (b.upi_pin !== undefined && b.upiPin === undefined) b.upiPin = b.upi_pin;
+  if (b.is_active !== undefined && b.isActive === undefined) b.isActive = b.is_active;
+  b.isActive = Boolean(b.isActive);
+  return b;
+}
+
+function normalizeSupportTicket(raw: any) {
+  if (!raw || typeof raw !== "object") return null;
+  const st: any = { ...raw };
+  if (st.user_id !== undefined && st.userId === undefined) st.userId = st.user_id;
+  if (st.created_at !== undefined && st.createdAt === undefined) st.createdAt = st.created_at;
+  st.status = st.status || "open";
+  st.replies = parseJsonArray(st.replies);
+  st.createdAt = normalizeDateValue(st.createdAt) || new Date();
+  return st;
+}
+
+function normalizeSiteSettings(raw: any) {
+  if (!raw || typeof raw !== "object") return null;
+  const s: any = { ...raw, id: "admin" };
+  if (raw.upi_id !== undefined && s.upiId === undefined) s.upiId = raw.upi_id;
+  if (raw.qr_code_url !== undefined && s.qrCodeUrl === undefined) s.qrCodeUrl = raw.qr_code_url;
+  if (raw.bank_name !== undefined && s.bankName === undefined) s.bankName = raw.bank_name;
+  if (raw.bank_account !== undefined && s.bankAccount === undefined) s.bankAccount = raw.bank_account;
+  if (raw.bank_ifsc !== undefined && s.bankIfsc === undefined) s.bankIfsc = raw.bank_ifsc;
+  if (raw.bank_holder !== undefined && s.bankHolder === undefined) s.bankHolder = raw.bank_holder;
+  if (raw.deposit_enabled !== undefined && s.depositEnabled === undefined) s.depositEnabled = raw.deposit_enabled;
+  if (raw.live_activity_enabled !== undefined && s.liveActivityEnabled === undefined) s.liveActivityEnabled = raw.live_activity_enabled;
+  if (raw.admin_banks !== undefined && s.adminBanks === undefined) s.adminBanks = raw.admin_banks;
+  if (raw.min_deposit !== undefined && s.minDeposit === undefined) s.minDeposit = raw.min_deposit;
+  if (raw.depositLimit !== undefined && s.minDeposit === undefined) s.minDeposit = raw.depositLimit;
+  if (raw.min_withdraw !== undefined && s.minWithdraw === undefined) s.minWithdraw = raw.min_withdraw;
+  if (raw.telegram_support !== undefined && s.telegramSupport === undefined) s.telegramSupport = raw.telegram_support;
+  if (raw.whatsapp_support !== undefined && s.whatsappSupport === undefined) s.whatsappSupport = raw.whatsapp_support;
+  if (raw.usdt_buy_rate !== undefined && s.usdtBuyRate === undefined) s.usdtBuyRate = raw.usdt_buy_rate;
+  if (raw.usdt_sell_rate !== undefined && s.usdtSellRate === undefined) s.usdtSellRate = raw.usdt_sell_rate;
+  if (raw.clean_fund_rate !== undefined && s.cleanFundRate === undefined) s.cleanFundRate = raw.clean_fund_rate;
+  if (raw.stock_fund_rate !== undefined && s.stockFundRate === undefined) s.stockFundRate = raw.stock_fund_rate;
+  if (raw.rat_fund_rate !== undefined && s.ratFundRate === undefined) s.ratFundRate = raw.rat_fund_rate;
+  if (raw.usdt_wallet_address !== undefined && s.usdtWalletAddress === undefined) s.usdtWalletAddress = raw.usdt_wallet_address;
+  if (raw.last_daily_reset_date !== undefined && s.lastDailyResetDate === undefined) s.lastDailyResetDate = raw.last_daily_reset_date;
+
+  s.depositEnabled = s.depositEnabled !== undefined ? Boolean(s.depositEnabled) : true;
+  s.liveActivityEnabled = s.liveActivityEnabled !== undefined ? Boolean(s.liveActivityEnabled) : true;
+  s.adminBanks = parseJsonArray(s.adminBanks);
+  return s;
+}
+
+// --- 1. USER QUERIES (COLLECTION: users) ---
+export async function getUsers(forceRefresh = false): Promise<any[]> {
+  if (!forceRefresh) {
+    const cached = getCached(usersListCache);
+    if (cached) return cached;
+  }
+  return dedupeRead("users:all", async () => {
+    try {
+      const snap = await getDocs(query(collection(firestoreDb, "users"), limit(1000)));
+      const list = snap.docs
+        .map((d) => normalizeUser({ ...d.data(), id: d.data()?.id || d.id }))
+        .filter(Boolean);
+      usersListCache = { data: list, expiresAt: Date.now() + CACHE_TTL_COLLECTION_MS };
+      for (const u of list) {
+        if (u?.id) setMapCache(userByIdCache, u.id, u, CACHE_TTL_USER_MS);
+      }
+      return list;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "users");
+    }
+  });
 }
 
 export async function getUserById(id: string, forceRefresh = false) {
-    if (!id) return null;
-    if (!forceRefresh) {
-        const cached = userByIdCache.get(id);
-        if (cached && Date.now() < cached.expiresAt) {
-            return cached.data;
-        }
+  if (!id) return null;
+  if (!forceRefresh) {
+    const cached = getCached(userByIdCache.get(id));
+    if (cached) return cached;
+  }
+  return dedupeRead(`user:${id}`, async () => {
+    try {
+      const snap = await getDoc(doc(firestoreDb, "users", id));
+      if (!snap.exists()) return null;
+      const normalized = normalizeUser({ ...snap.data(), id: snap.data()?.id || snap.id });
+      if (normalized) setMapCache(userByIdCache, id, normalized, CACHE_TTL_USER_MS);
+      return normalized;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `users/${id}`);
     }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, `users/${id}`)), "getUserById");
-            if (snapshot.exists()) {
-                const normalized = normalizeUser({ ...snapshot.val(), id });
-                userByIdCache.set(id, { data: normalized, expiresAt: Date.now() + USER_BY_ID_CACHE_TTL_MS });
-                return normalized;
-            }
-            return null;
-        } catch (err: any) {
-            warnRtdb(`[RTDB FALLBACK] getUserById fallback to SQLite for ${id}:`, err?.message || err);
-        }
-    }
-
-    await hydrateSQLiteFromBackupIfEmpty();
-    const user = await readSQLiteUserById(id);
-    if (user) {
-        userByIdCache.set(id, { data: user, expiresAt: Date.now() + 15_000 });
-    }
-    return user;
+  });
 }
 
 export async function getUserByUsername(username: string) {
-    if (!username) return null;
-    const trimmed = username.trim();
-    const lower = trimmed.toLowerCase();
+  if (!username) return null;
+  const trimmed = username.trim();
+  const lower = trimmed.toLowerCase();
 
-    const findMatch = (list: any[]) =>
-        list.find(u => u && (u.username === trimmed || u.mobile === trimmed)) ||
-        list.find(u => u && u.username && u.username.toLowerCase() === lower) ||
-        null;
-
-    // 1. Check warm in-memory users cache first
-    if (usersListCache && Date.now() < usersListCache.expiresAt) {
-        const cachedHit = findMatch(usersListCache.data);
-        if (cachedHit) return cachedHit;
+  try {
+    // 1. Exact username match (1 indexed read)
+    const byName = await getDocs(
+      query(collection(firestoreDb, "users"), where("username", "==", trimmed), limit(1))
+    );
+    if (!byName.empty) {
+      const d = byName.docs[0];
+      const normalized = normalizeUser({ ...d.data(), id: d.data()?.id || d.id });
+      if (normalized) setMapCache(userByIdCache, normalized.id, normalized, CACHE_TTL_USER_MS);
+      return normalized;
     }
 
-    // 2. Indexed SQLite lookup -> fetch ONLY single user node from RTDB (users/{uid})
-    try {
-        await hydrateSQLiteFromBackupIfEmpty();
-        const rows = await db
-            .select({ id: sqUsers.id })
-            .from(sqUsers)
-            .where(
-                or(
-                    eq(sqUsers.username, trimmed),
-                    eq(sqUsers.mobile, trimmed),
-                    sql`lower(${sqUsers.username}) = ${lower}`
-                )
-            )
-            .limit(1);
-        if (rows.length > 0 && rows[0]?.id) {
-            return await getUserById(rows[0].id);
-        }
-    } catch (err: any) {
-        console.warn("[SQLITE INDEX LOOKUP] getUserByUsername fallback:", err?.message || err);
+    // 2. Mobile number match (1 indexed read)
+    const byMobile = await getDocs(
+      query(collection(firestoreDb, "users"), where("mobile", "==", trimmed), limit(1))
+    );
+    if (!byMobile.empty) {
+      const d = byMobile.docs[0];
+      const normalized = normalizeUser({ ...d.data(), id: d.data()?.id || d.id });
+      if (normalized) setMapCache(userByIdCache, normalized.id, normalized, CACHE_TTL_USER_MS);
+      return normalized;
     }
 
-    // 3. Fallback once if not found in SQLite
-    const usersList = await getUsers(false);
-    return findMatch(usersList);
+    // 3. Normalized lowercase username field match (1 indexed read, never scans collection)
+    const byLowerField = await getDocs(
+      query(collection(firestoreDb, "users"), where("usernameLower", "==", lower), limit(1))
+    );
+    if (!byLowerField.empty) {
+      const d = byLowerField.docs[0];
+      const normalized = normalizeUser({ ...d.data(), id: d.data()?.id || d.id });
+      if (normalized) setMapCache(userByIdCache, normalized.id, normalized, CACHE_TTL_USER_MS);
+      return normalized;
+    }
+
+    // 4. Lowercase literal username match for legacy accounts (1 indexed read)
+    if (lower !== trimmed) {
+      const byLowerLiteral = await getDocs(
+        query(collection(firestoreDb, "users"), where("username", "==", lower), limit(1))
+      );
+      if (!byLowerLiteral.empty) {
+        const d = byLowerLiteral.docs[0];
+        const normalized = normalizeUser({ ...d.data(), id: d.data()?.id || d.id });
+        if (normalized) setMapCache(userByIdCache, normalized.id, normalized, CACHE_TTL_USER_MS);
+        return normalized;
+      }
+    }
+
+    // 5. Email match when input looks like an email (1 indexed read)
+    if (trimmed.includes("@")) {
+      const byEmail = await getDocs(
+        query(collection(firestoreDb, "users"), where("email", "==", trimmed), limit(1))
+      );
+      if (!byEmail.empty) {
+        const d = byEmail.docs[0];
+        const normalized = normalizeUser({ ...d.data(), id: d.data()?.id || d.id });
+        if (normalized) setMapCache(userByIdCache, normalized.id, normalized, CACHE_TTL_USER_MS);
+        return normalized;
+      }
+    }
+
+    // Never fall back to listing the entire users collection
+    return null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "users");
+  }
 }
 
 export async function getUserByMobile(mobile: string) {
-    if (!mobile) return null;
-    const trimmed = mobile.trim();
-
-    if (usersListCache && Date.now() < usersListCache.expiresAt) {
-        const cachedHit = usersListCache.data.find(u => u && u.mobile === trimmed);
-        if (cachedHit) return cachedHit;
-    }
-
-    try {
-        await hydrateSQLiteFromBackupIfEmpty();
-        const rows = await db
-            .select({ id: sqUsers.id })
-            .from(sqUsers)
-            .where(eq(sqUsers.mobile, trimmed))
-            .limit(1);
-        if (rows.length > 0 && rows[0]?.id) {
-            return await getUserById(rows[0].id);
-        }
-    } catch (err: any) {
-        console.warn("[SQLITE INDEX LOOKUP] getUserByMobile fallback:", err?.message || err);
-    }
-
-    const usersList = await getUsers(false);
-    return usersList.find(u => u && u.mobile === trimmed) || null;
+  if (!mobile) return null;
+  const trimmed = mobile.trim();
+  try {
+    const snap = await getDocs(
+      query(collection(firestoreDb, "users"), where("mobile", "==", trimmed), limit(1))
+    );
+    if (snap.empty) return null;
+    const d = snap.docs[0];
+    const normalized = normalizeUser({ ...d.data(), id: d.data()?.id || d.id });
+    if (normalized) setMapCache(userByIdCache, normalized.id, normalized, CACHE_TTL_USER_MS);
+    return normalized;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "users");
+  }
 }
 
 export async function getUserByReferralCode(code: string) {
-    if (!code) return null;
-    const normalizedCode = code.trim().toUpperCase();
-
-    if (usersListCache && Date.now() < usersListCache.expiresAt) {
-        const cachedHit = usersListCache.data.find(
-            u => u && u.referralCode && String(u.referralCode).trim().toUpperCase() === normalizedCode
-        );
-        if (cachedHit) return cachedHit;
-    }
-
-    try {
-        await hydrateSQLiteFromBackupIfEmpty();
-        const rows = await db
-            .select({ id: sqUsers.id })
-            .from(sqUsers)
-            .where(sql`upper(trim(${sqUsers.referralCode})) = ${normalizedCode}`)
-            .limit(1);
-        if (rows.length > 0 && rows[0]?.id) {
-            return await getUserById(rows[0].id);
-        }
-    } catch (err: any) {
-        console.warn("[SQLITE INDEX LOOKUP] getUserByReferralCode fallback:", err?.message || err);
-    }
-
-    const usersList = await getUsers(false);
-    return (
-        usersList.find(u => u && u.referralCode && String(u.referralCode).trim().toUpperCase() === normalizedCode) ||
-        null
+  if (!code) return null;
+  const normalizedCode = code.trim().toUpperCase();
+  try {
+    const snap = await getDocs(
+      query(collection(firestoreDb, "users"), where("referralCode", "==", normalizedCode), limit(1))
     );
-}
-
-async function dualWriteUserToSQLite(id: string, userData: any, isUpdate = false) {
-    const mapped: any = {};
-    try {
-        if (userData.username !== undefined) mapped.username = userData.username;
-        if (userData.mobile !== undefined) mapped.mobile = userData.mobile;
-        if (userData.email !== undefined) mapped.email = userData.email;
-        if (userData.passwordHash !== undefined) mapped.passwordHash = userData.passwordHash;
-        if (userData.referralCode !== undefined) mapped.referralCode = userData.referralCode;
-        if (userData.referredBy !== undefined) mapped.referredBy = userData.referredBy;
-
-        if (userData.walletBalance !== undefined) mapped.walletBalance = String(userData.walletBalance);
-        if (userData.totalEarnings !== undefined) mapped.totalEarnings = String(userData.totalEarnings);
-        if (userData.referralIncome !== undefined) mapped.referralIncome = String(userData.referralIncome);
-        if (userData.earnedCommission !== undefined) mapped.earnedCommission = String(userData.earnedCommission);
-
-        if (userData.kycStatus !== undefined) mapped.kycStatus = userData.kycStatus;
-        if (userData.role !== undefined) mapped.role = userData.role;
-        if (userData.isOnline !== undefined) mapped.isOnline = !!userData.isOnline;
-        if (userData.liveTickerEnabled !== undefined) mapped.liveTickerEnabled = !!userData.liveTickerEnabled;
-        if (userData.liveTickerVolume !== undefined) mapped.liveTickerVolume = String(userData.liveTickerVolume);
-        if (userData.liveTickerFeed !== undefined) {
-            if (typeof userData.liveTickerFeed === "string") {
-                try {
-                    const parsed = JSON.parse(userData.liveTickerFeed);
-                    mapped.liveTickerFeed = Array.isArray(parsed) ? parsed.slice(0, 20) : [];
-                } catch {
-                    mapped.liveTickerFeed = [];
-                }
-            } else if (Array.isArray(userData.liveTickerFeed)) {
-                mapped.liveTickerFeed = userData.liveTickerFeed.slice(0, 20);
-            } else {
-                mapped.liveTickerFeed = [];
-            }
-        }
-        if (userData.lastActive !== undefined) {
-            mapped.lastActive = normalizeDateValue(userData.lastActive) || new Date();
-        }
-        if (userData.lastLogin !== undefined) {
-            mapped.lastLogin = userData.lastLogin ? normalizeDateValue(userData.lastLogin) : null;
-        }
-        if (userData.ip !== undefined) mapped.ip = userData.ip;
-        if (userData.device !== undefined) mapped.device = userData.device;
-
-        if (userData.loginHistory !== undefined) {
-            mapped.loginHistory = typeof userData.loginHistory === "string"
-                ? userData.loginHistory
-                : JSON.stringify(userData.loginHistory);
-        }
-        if (userData.createdAt !== undefined) {
-            mapped.createdAt = normalizeDateValue(userData.createdAt) || new Date();
-        }
-
-        if (isUpdate) {
-            if (Object.keys(mapped).length > 0) {
-                await db.update(sqUsers).set(mapped).where(eq(sqUsers.id, id));
-            }
-        } else {
-            mapped.id = id;
-            if (mapped.username === undefined) mapped.username = "";
-            if (mapped.mobile === undefined) mapped.mobile = "";
-            if (mapped.email === undefined) mapped.email = "";
-            if (mapped.passwordHash === undefined) mapped.passwordHash = "";
-            if (mapped.referralCode === undefined) mapped.referralCode = "";
-            if (mapped.walletBalance === undefined) mapped.walletBalance = "0.00";
-            if (mapped.totalEarnings === undefined) mapped.totalEarnings = "0.00";
-            if (mapped.referralIncome === undefined) mapped.referralIncome = "0.00";
-            if (mapped.earnedCommission === undefined) mapped.earnedCommission = "0.00";
-            if (mapped.kycStatus === undefined) mapped.kycStatus = "Not Submitted";
-            if (mapped.role === undefined) mapped.role = "user";
-            if (mapped.createdAt === undefined) mapped.createdAt = new Date();
-            if (mapped.lastActive === undefined) mapped.lastActive = new Date();
-            if (mapped.isOnline === undefined) mapped.isOnline = false;
-            if (mapped.liveTickerEnabled === undefined) mapped.liveTickerEnabled = false;
-            if (mapped.liveTickerVolume === undefined) mapped.liveTickerVolume = "0.00";
-            if (mapped.liveTickerFeed === undefined) mapped.liveTickerFeed = [];
-
-            await db.insert(sqUsers).values(mapped).onConflictDoUpdate({
-                target: sqUsers.id,
-                set: mapped
-            });
-        }
-    } catch (err: any) {
-        if (checkAndHealDatabase(err)) {
-            try {
-                if (isUpdate) {
-                    if (Object.keys(mapped).length > 0) {
-                        await db.update(sqUsers).set(mapped).where(eq(sqUsers.id, id));
-                    }
-                } else {
-                    await db.insert(sqUsers).values(mapped).onConflictDoUpdate({
-                        target: sqUsers.id,
-                        set: mapped
-                    });
-                }
-                return;
-            } catch (retryErr: any) {
-                console.error("[SQLITE DUAL-WRITE USER RETRY ERROR]", retryErr);
-            }
-        } else if (err?.code !== "SQLITE_CONSTRAINT_UNIQUE" && err?.code !== "SQLITE_CONSTRAINT_NOTNULL") {
-            console.error("[SQLITE DUAL-WRITE USER ERROR]", err);
-        }
-    }
+    if (snap.empty) return null;
+    const d = snap.docs[0];
+    const normalized = normalizeUser({ ...d.data(), id: d.data()?.id || d.id });
+    if (normalized) setMapCache(userByIdCache, normalized.id, normalized, CACHE_TTL_USER_MS);
+    return normalized;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "users");
+  }
 }
 
 export async function createUser(user: any) {
-    const id = user.id || "user-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
-    const userData = { ...user, id };
-    if (userData.walletBalance === undefined) userData.walletBalance = "0.00";
-    if (userData.totalEarnings === undefined) userData.totalEarnings = "0.00";
-    if (userData.referralIncome === undefined) userData.referralIncome = "0.00";
-    if (userData.earnedCommission === undefined) userData.earnedCommission = "0.00";
-    if (userData.kycStatus === undefined) userData.kycStatus = "Not Submitted";
-    if (userData.role === undefined) userData.role = "user";
-    if (userData.createdAt === undefined) userData.createdAt = new Date();
-    if (userData.lastActive === undefined) userData.lastActive = new Date();
-    if (userData.isOnline === undefined) userData.isOnline = false;
-    if (userData.liveTickerEnabled === undefined) userData.liveTickerEnabled = false;
-    if (userData.liveTickerVolume === undefined) userData.liveTickerVolume = "0.00";
-    if (userData.liveTickerFeed === undefined) userData.liveTickerFeed = [];
+  const id = user.id || "user-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
+  const usernameStr = typeof user.username === "string" ? user.username.trim() : String(user.username || "");
+  const userData = {
+    ...user,
+    id,
+    username: usernameStr,
+    usernameLower: usernameStr.toLowerCase(),
+    walletBalance: user.walletBalance !== undefined ? String(user.walletBalance) : "0.00",
+    totalEarnings: user.totalEarnings !== undefined ? String(user.totalEarnings) : "0.00",
+    referralIncome: user.referralIncome !== undefined ? String(user.referralIncome) : "0.00",
+    earnedCommission: user.earnedCommission !== undefined ? String(user.earnedCommission) : "0.00",
+    kycStatus: user.kycStatus || "Not Submitted",
+    role: user.role || "user",
+    createdAt: normalizeDateValue(user.createdAt) || new Date(),
+    lastActive: normalizeDateValue(user.lastActive) || new Date(),
+    lastLogin: user.lastLogin ? normalizeDateValue(user.lastLogin) : null,
+    isOnline: user.isOnline !== undefined ? Boolean(user.isOnline) : false,
+    liveTickerEnabled: Boolean(user.liveTickerEnabled),
+    liveTickerVolume: user.liveTickerVolume !== undefined ? String(user.liveTickerVolume) : "0.00",
+    liveTickerFeed: parseJsonArray(user.liveTickerFeed).slice(0, 20),
+    loginHistory: parseJsonArray(user.loginHistory).slice(-25),
+  };
 
-    await dualWriteUserToSQLite(id, userData, false);
-    patchUserInCaches(id, userData);
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(set(ref(rtdb, `users/${id}`), sanitizeForRtdb(userData)), "createUser");
-        } catch (err: any) {
-            warnRtdb("[RTDB WARNING] createUser RTDB write failed (kept in SQLite):", err?.message || err);
-        }
-    }
-
-    return normalizeUser(userData);
+  try {
+    await setDoc(doc(firestoreDb, "users", id), sanitizeForFirestore(userData));
+    const normalized = normalizeUser(userData);
+    patchCachedUser(id, normalized);
+    return normalized;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${id}`);
+  }
 }
 
 export async function saveUser(user: any) {
-    const existing = (user?.id ? await getUserById(user.id) : null) || (user?.id ? await readSQLiteUserById(user.id) : null);
-    if (existing) {
-        return await updateUser(user.id, user);
-    } else {
-        return await createUser(user);
+  if (user?.id) {
+    const cached = getCached(userByIdCache.get(user.id));
+    if (cached) {
+      return await updateUser(user.id, user);
     }
+    return await updateUser(user.id, user);
+  }
+  return await createUser(user);
 }
 
 export async function updateUser(id: string, data: any) {
-    const updateData = { ...data };
-    delete updateData.id;
+  if (!id) return null;
+  const updateData: any = { ...data };
+  delete updateData.id;
 
-    if (Array.isArray(updateData.loginHistory) && updateData.loginHistory.length > 25) {
-        updateData.loginHistory = updateData.loginHistory.slice(-25);
+  if (typeof updateData.username === "string") {
+    updateData.username = updateData.username.trim();
+    updateData.usernameLower = updateData.username.toLowerCase();
+  }
+  if (updateData.walletBalance !== undefined) {
+    updateData.walletBalance = String(updateData.walletBalance);
+  }
+  if (updateData.totalEarnings !== undefined) {
+    updateData.totalEarnings = String(updateData.totalEarnings);
+  }
+  if (updateData.referralIncome !== undefined) {
+    updateData.referralIncome = String(updateData.referralIncome);
+  }
+  if (updateData.earnedCommission !== undefined) {
+    updateData.earnedCommission = String(updateData.earnedCommission);
+  }
+  if (updateData.liveTickerVolume !== undefined) {
+    updateData.liveTickerVolume = String(updateData.liveTickerVolume);
+  }
+  if (updateData.liveTickerFeed !== undefined) {
+    updateData.liveTickerFeed = parseJsonArray(updateData.liveTickerFeed).slice(0, 20);
+  }
+  if (Array.isArray(updateData.loginHistory) && updateData.loginHistory.length > 25) {
+    updateData.loginHistory = updateData.loginHistory.slice(-25);
+  }
+  if (updateData.createdAt !== undefined) {
+    updateData.createdAt = normalizeDateValue(updateData.createdAt) || new Date();
+  }
+  if (updateData.lastActive !== undefined) {
+    updateData.lastActive = normalizeDateValue(updateData.lastActive) || new Date();
+  }
+  if (updateData.lastLogin !== undefined) {
+    updateData.lastLogin = updateData.lastLogin ? normalizeDateValue(updateData.lastLogin) : null;
+  }
+
+  try {
+    const cleanPatch = sanitizeForFirestore(updateData);
+    if (cleanPatch && Object.keys(cleanPatch).length > 0) {
+      await setDoc(doc(firestoreDb, "users", id), cleanPatch, { merge: true });
     }
+    // Update in-memory caches directly without paying an extra read-after-write
+    const prev = getCached(userByIdCache.get(id)) || { id };
+    const merged = normalizeUser({ ...prev, ...updateData, id });
+    patchCachedUser(id, merged);
+    return merged;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${id}`);
+  }
+}
 
-    await dualWriteUserToSQLite(id, updateData, true);
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const cleanPatch = sanitizeForRtdb(updateData);
-            if (cleanPatch && Object.keys(cleanPatch).length > 0) {
-                await withRtdbTimeout(update(ref(rtdb, `users/${id}`), cleanPatch), "updateUser");
-            }
-        } catch (err: any) {
-            warnRtdb(`[RTDB WARNING] updateUser failed for ${id}:`, err?.message || err);
-        }
+async function deleteQueryDocs(collectionName: string, userId: string) {
+  const snap = await getDocs(
+    query(collection(firestoreDb, collectionName), where("userId", "==", userId))
+  );
+  if (snap.empty) return;
+  const BATCH_SIZE = 400;
+  for (let i = 0; i < snap.docs.length; i += BATCH_SIZE) {
+    const batch = writeBatch(firestoreDb);
+    for (const d of snap.docs.slice(i, i + BATCH_SIZE)) {
+      batch.delete(d.ref);
     }
-
-    const fresh = (await readSQLiteUserById(id)) || { id, ...updateData };
-    patchUserInCaches(id, fresh);
-    return fresh;
+    await batch.commit();
+  }
 }
 
 export async function deleteUser(id: string) {
-    const existingUser = await getUserById(id).catch(() => null);
-    removeUserFromCaches(id);
+  if (!id) return null;
+  const existingUser = await getUserById(id);
+  try {
+    await Promise.all([
+      deleteQueryDocs("bankAccounts", id),
+      deleteQueryDocs("transactions", id),
+      deleteQueryDocs("supportTickets", id),
+      deleteQueryDocs("notifications", id),
+      deleteQueryDocs("loginHistory", id),
+      deleteQueryDocs("userActivity", id),
+    ]);
+    await deleteDoc(doc(firestoreDb, "users", id));
+    removeCachedUser(id);
+    invalidateTransactionCaches(id);
     invalidateBankCaches(id);
-    invalidateTransactionCache();
-    invalidateTicketCache();
-
-    // Delete SQLite child records BEFORE parent user row to satisfy FOREIGN KEY constraints
-    try {
-        await db.delete(sqBankAccounts).where(eq(sqBankAccounts.userId, id));
-        await db.delete(sqTransactions).where(eq(sqTransactions.userId, id));
-        await db.delete(sqSupportTickets).where(eq(sqSupportTickets.userId, id));
-        await db.delete(sqNotifications).where(eq(sqNotifications.userId, id));
-        await db.delete(sqLoginHistory).where(eq(sqLoginHistory.userId, id));
-        await db.delete(sqUserActivityLogs).where(eq(sqUserActivityLogs.userId, id));
-        await db.delete(sqUsers).where(eq(sqUsers.id, id));
-    } catch (sqErr) {
-        console.error("[SQLITE DELETE USER ERROR]", sqErr);
-    }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const [banks, txs, tickets] = await Promise.all([
-                getBankAccounts(id).catch(() => []),
-                getTransactions(id).catch(() => []),
-                getSupportTickets(id).catch(() => [])
-            ]);
-
-            const deletions: Promise<any>[] = [
-                remove(ref(rtdb, `users/${id}`)),
-                remove(ref(rtdb, `presence/${id}`)),
-                remove(ref(rtdb, `notifications/${id}`)),
-                remove(ref(rtdb, `loginHistory/${id}`)),
-                ...banks.map((b: any) => remove(ref(rtdb, `bankAccounts/${b.id}`))),
-                ...txs.map((t: any) => remove(ref(rtdb, `transactions/${t.id}`))),
-                ...tickets.map((st: any) => remove(ref(rtdb, `supportTickets/${st.id}`)))
-            ];
-            await withRtdbTimeout(Promise.all(deletions), "deleteUser");
-        } catch (rtdbErr: any) {
-            warnRtdb("[RTDB DELETE USER WARNING]", rtdbErr?.message || rtdbErr);
-        }
-    }
-
+    invalidateTicketCaches(id);
+    invalidateNotificationCaches(id);
     return existingUser;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${id}`);
+  }
 }
 
 export async function updateUserBalance(id: string, amount: number) {
-    const user = (await getUserById(id)) || (await readSQLiteUserById(id));
-    if (!user) return null;
-    const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
-    const newBalance = (currentBalance + amount).toFixed(2);
-
-    try {
-        await db.update(sqUsers).set({ walletBalance: newBalance }).where(eq(sqUsers.id, id));
-    } catch (sqErr) {
-        console.error("[SQLITE UPDATE USER BALANCE ERROR]", sqErr);
-    }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(
-                update(ref(rtdb, `users/${id}`), { walletBalance: newBalance, balance: Number(newBalance) }),
-                "updateUserBalance"
-            );
-        } catch (rtdbErr: any) {
-            warnRtdb("[RTDB WARNING] updateUserBalance failed:", rtdbErr?.message || rtdbErr);
-        }
-    }
-
-    const updatedUser = { ...user, walletBalance: newBalance, balance: Number(newBalance) };
-    patchUserInCaches(id, updatedUser);
-    return normalizeUser(updatedUser);
+  const user = await getUserById(id);
+  if (!user) return null;
+  const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
+  const newBalance = ((Number.isFinite(currentBalance) ? currentBalance : 0) + amount).toFixed(2);
+  return await updateUser(id, {
+    walletBalance: newBalance,
+    balance: Number(newBalance),
+  });
 }
 
-export async function adjustUserCommissionBalance(id: string, earnedDelta: number, referralDelta = 0) {
-    const user = (await getUserById(id)) || (await readSQLiteUserById(id));
-    if (!user) return null;
-    const currentEarned = parseFloat(String(user.earnedCommission || "0"));
-    const currentReferral = parseFloat(String(user.referralIncome || "0"));
-    const nextEarned = Math.max(0, (Number.isFinite(currentEarned) ? currentEarned : 0) + earnedDelta).toFixed(2);
-    const nextReferral = Math.max(0, (Number.isFinite(currentReferral) ? currentReferral : 0) + referralDelta).toFixed(2);
+export async function adjustUserCommissionBalance(
+  id: string,
+  earnedDelta: number,
+  referralDelta = 0
+) {
+  const user = await getUserById(id);
+  if (!user) return null;
+  const currentEarned = parseFloat(String(user.earnedCommission || "0"));
+  const currentReferral = parseFloat(String(user.referralIncome || "0"));
+  const nextEarned = Math.max(
+    0,
+    (Number.isFinite(currentEarned) ? currentEarned : 0) + earnedDelta
+  ).toFixed(2);
+  const nextReferral = Math.max(
+    0,
+    (Number.isFinite(currentReferral) ? currentReferral : 0) + referralDelta
+  ).toFixed(2);
 
-    return await updateUser(id, {
-        earnedCommission: nextEarned,
-        referralIncome: nextReferral
-    });
+  return await updateUser(id, {
+    earnedCommission: nextEarned,
+    referralIncome: nextReferral,
+  });
 }
 
 export async function getUsersByReferrer(referralCode: string) {
-    if (!referralCode) return [];
-    const target = referralCode.trim().toUpperCase();
-
-    try {
-        await hydrateSQLiteFromBackupIfEmpty();
-        const rows = await db
-            .select()
-            .from(sqUsers)
-            .where(sql`upper(trim(${sqUsers.referredBy})) = ${target}`);
-        if (rows.length === 0) return [];
-
-        // Hydrate only the referred users individually (max 25 nodes) instead of fetching all users
-        const hydrated = await Promise.all(
-            rows.slice(0, 25).map(async (r: any) => (await getUserById(r.id)) || normalizeUser(r))
-        );
-        return hydrated.filter(Boolean);
-    } catch (err: any) {
-        console.warn("[SQLITE REFERRER LOOKUP] fallback:", err?.message || err);
-        return [];
-    }
+  if (!referralCode) return [];
+  const target = referralCode.trim().toUpperCase();
+  try {
+    const snap = await getDocs(
+      query(collection(firestoreDb, "users"), where("referredBy", "==", target), limit(100))
+    );
+    return snap.docs
+      .map((d) => normalizeUser({ ...d.data(), id: d.data()?.id || d.id }))
+      .filter(Boolean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "users");
+  }
 }
 
-
-// --- 2. TRANSACTION QUERIES (RTDB NODE: transactions/{id}) ---
-export async function getTransactions(userId?: string, forceRefresh = false) {
-    if (userId && userId !== "all") {
-        if (!forceRefresh) {
-            const userCached = userTransactionsCache.get(userId);
-            if (userCached && Date.now() < userCached.expiresAt) {
-                return userCached.data;
-            }
-            if (transactionsListCache && Date.now() < transactionsListCache.expiresAt) {
-                const filtered = transactionsListCache.data.filter((t: any) => t && t.userId === userId);
-                userTransactionsCache.set(userId, { data: filtered, expiresAt: transactionsListCache.expiresAt });
-                return filtered;
-            }
-        }
-
-        // Single-user path: query SQLite for this user's transaction IDs, then refresh only recent/pending RTDB nodes
-        await hydrateSQLiteFromBackupIfEmpty();
-        const rows = await db
-            .select()
-            .from(sqTransactions)
-            .where(eq(sqTransactions.userId, userId))
-            .orderBy(desc(sqTransactions.createdAt))
-            .limit(50);
-
-        const baseTxs = rows.map((t: any) => normalizeTransaction(t)).filter(Boolean);
-        if (isRtdbCurrentlyAvailable() && rtdb && baseTxs.length > 0) {
-            const idsToRefresh = Array.from(
-                new Set([
-                    ...baseTxs.filter(t => t.status === "pending").map(t => t.id),
-                    ...baseTxs.slice(0, 15).map(t => t.id)
-                ])
-            ).slice(0, 20);
-
-            const refreshed = await Promise.all(
-                idsToRefresh.map(id => getTransactionById(id).catch(() => null))
-            );
-            const refreshedMap = new Map<string, any>();
-            for (const item of refreshed) {
-                if (item?.id) refreshedMap.set(item.id, item);
-            }
-            const merged = baseTxs
-                .map(t => refreshedMap.get(t.id) || t)
-                .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-            userTransactionsCache.set(userId, { data: merged, expiresAt: Date.now() + TRANSACTIONS_CACHE_TTL_MS });
-            return merged;
-        }
-
-        userTransactionsCache.set(userId, { data: baseTxs, expiresAt: Date.now() + 10_000 });
-        return baseTxs;
+// --- 2. TRANSACTION QUERIES (COLLECTION: transactions) ---
+export async function getTransactions(userId?: string, forceRefresh = false): Promise<any[]> {
+  const isScoped = Boolean(userId && userId !== "all");
+  if (!forceRefresh) {
+    if (isScoped) {
+      const cached = getCached(userTransactionsCache.get(userId!));
+      if (cached) return cached;
+    } else {
+      const cached = getCached(transactionsAllCache);
+      if (cached) return cached;
     }
-
-    if (!forceRefresh && transactionsListCache && Date.now() < transactionsListCache.expiresAt) {
-        return transactionsListCache.data;
-    }
-    if (!forceRefresh && txsInFlightPromise) {
-        return txsInFlightPromise;
-    }
-
-    const runner = (async () => {
-        let allTxs: any[] | null = null;
-
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                const snapshot = await withRtdbTimeout(get(ref(rtdb, "transactions")), "getTransactions");
-                if (snapshot.exists()) {
-                    allTxs = rtdbValToArray(snapshot.val())
-                        .map(t => normalizeTransaction(t))
-                        .filter(Boolean)
-                        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-                    transactionsListCache = { data: allTxs, expiresAt: Date.now() + TRANSACTIONS_CACHE_TTL_MS };
-                    return allTxs;
-                }
-            } catch (err: any) {
-                warnRtdb("[RTDB FALLBACK] getTransactions fallback to SQLite:", err?.message || err);
-            }
-        }
-
-        await hydrateSQLiteFromBackupIfEmpty();
-        const rows = await db.select().from(sqTransactions).orderBy(desc(sqTransactions.createdAt));
-        allTxs = rows.map((t: any) => normalizeTransaction(t)).filter(Boolean);
-        transactionsListCache = { data: allTxs, expiresAt: Date.now() + 10_000 };
-        return allTxs;
-    })();
-
-    txsInFlightPromise = runner;
+  }
+  const cacheKey = isScoped ? `txs:${userId}` : "txs:all";
+  return dedupeRead(cacheKey, async () => {
     try {
-        return await runner;
-    } finally {
-        if (txsInFlightPromise === runner) {
-            txsInFlightPromise = null;
-        }
+      const q = isScoped
+        ? query(collection(firestoreDb, "transactions"), where("userId", "==", userId), limit(100))
+        : query(collection(firestoreDb, "transactions"), limit(500));
+      const snap = await getDocs(q);
+      const list = snap.docs
+        .map((d) => normalizeTransaction({ ...d.data(), id: d.data()?.id || d.id }))
+        .filter(Boolean)
+        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
+      if (isScoped) {
+        setMapCache(userTransactionsCache, userId!, list, CACHE_TTL_USER_SUB_MS);
+      } else {
+        transactionsAllCache = { data: list, expiresAt: Date.now() + CACHE_TTL_COLLECTION_MS };
+      }
+      return list;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "transactions");
     }
+  });
 }
 
 export async function getTransactionByUtr(utr: string) {
-    if (!utr) return null;
-    const cleanLower = utr.trim().toLowerCase();
-    try {
-        await hydrateSQLiteFromBackupIfEmpty();
-        const rows = await db
-            .select()
-            .from(sqTransactions)
-            .where(sql`lower(trim(${sqTransactions.utr})) = ${cleanLower}`)
-            .limit(1);
-        if (rows.length > 0 && rows[0]?.id) {
-            return (await getTransactionById(rows[0].id)) || normalizeTransaction(rows[0]);
-        }
-    } catch (err: any) {
-        console.warn("[SQLITE UTR LOOKUP] failed:", err?.message || err);
+  if (!utr) return null;
+  const clean = utr.trim();
+  const cleanLower = clean.toLowerCase();
+  try {
+    const snap = await getDocs(
+      query(collection(firestoreDb, "transactions"), where("utr", "==", clean), limit(1))
+    );
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      return normalizeTransaction({ ...d.data(), id: d.data()?.id || d.id });
+    }
+    if (clean !== cleanLower) {
+      const lowerSnap = await getDocs(
+        query(collection(firestoreDb, "transactions"), where("utr", "==", cleanLower), limit(1))
+      );
+      if (!lowerSnap.empty) {
+        const d = lowerSnap.docs[0];
+        return normalizeTransaction({ ...d.data(), id: d.data()?.id || d.id });
+      }
     }
     return null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "transactions");
+  }
 }
 
-export async function getRecentApprovedTransactions(limitCount = 15) {
-    if (recentApprovedTxsCache && Date.now() < recentApprovedTxsCache.expiresAt) {
-        return recentApprovedTxsCache.data.slice(0, limitCount);
-    }
-
-    if (transactionsListCache && Date.now() < transactionsListCache.expiresAt) {
-        const filtered = transactionsListCache.data.filter(
-            (t: any) => t && t.status === "approved" && (t.type === "deposit" || t.type === "withdrawal")
-        );
-        recentApprovedTxsCache = { data: filtered, expiresAt: Date.now() + RECENT_PUBLIC_TXS_CACHE_TTL_MS };
-        return filtered.slice(0, limitCount);
-    }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(
-                get(rtdbQuery(ref(rtdb, "transactions"), limitToLast(25))),
-                "getRecentApprovedTransactions"
-            );
-            if (snapshot.exists()) {
-                const list = rtdbValToArray(snapshot.val())
-                    .map(t => normalizeTransaction(t))
-                    .filter((t: any) => t && t.status === "approved" && (t.type === "deposit" || t.type === "withdrawal"))
-                    .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-                if (list.length > 0) {
-                    recentApprovedTxsCache = { data: list, expiresAt: Date.now() + RECENT_PUBLIC_TXS_CACHE_TTL_MS };
-                    return list.slice(0, limitCount);
-                }
-            }
-        } catch (err: any) {
-            warnRtdb("[RTDB FALLBACK] getRecentApprovedTransactions:", err?.message || err);
-        }
-    }
-
-    await hydrateSQLiteFromBackupIfEmpty();
-    const rows = await db
-        .select()
-        .from(sqTransactions)
-        .orderBy(desc(sqTransactions.createdAt))
-        .limit(50);
-    const list = rows
-        .map((t: any) => normalizeTransaction(t))
-        .filter((t: any) => t && t.status === "approved" && (t.type === "deposit" || t.type === "withdrawal"));
-    recentApprovedTxsCache = { data: list, expiresAt: Date.now() + RECENT_PUBLIC_TXS_CACHE_TTL_MS };
-    return list.slice(0, limitCount);
+export async function getRecentApprovedTransactions(limitCount = 15): Promise<any[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(firestoreDb, "transactions"), where("status", "==", "approved"), limit(50))
+    );
+    return snap.docs
+      .map((d) => normalizeTransaction({ ...d.data(), id: d.data()?.id || d.id }))
+      .filter((t) => t && (t.type === "deposit" || t.type === "withdrawal"))
+      .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt))
+      .slice(0, limitCount);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "transactions");
+  }
 }
 
 export async function getTransactionById(id: string) {
-    if (!id) return null;
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, `transactions/${id}`)), "getTransactionById");
-            if (snapshot.exists()) {
-                return normalizeTransaction({ ...snapshot.val(), id });
-            }
-        } catch (err: any) {
-            warnRtdb(`[RTDB FALLBACK] getTransactionById fallback for ${id}:`, err?.message || err);
-        }
-    }
-
-    const rows = await db.select().from(sqTransactions).where(eq(sqTransactions.id, id)).limit(1);
-    if (rows.length === 0) return null;
-    return normalizeTransaction(rows[0]);
+  if (!id) return null;
+  try {
+    const snap = await getDoc(doc(firestoreDb, "transactions", id));
+    if (!snap.exists()) return null;
+    return normalizeTransaction({ ...snap.data(), id: snap.data()?.id || snap.id });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `transactions/${id}`);
+  }
 }
 
 export async function getUserTransactions(userId: string) {
-    return getTransactions(userId);
-}
-
-async function dualWriteTransactionToSQLite(id: string, txData: any, isUpdate = false) {
-    const mapped: any = {};
-    try {
-        if (txData.userId !== undefined) mapped.userId = txData.userId;
-        if (txData.username !== undefined) mapped.username = txData.username;
-        if (txData.type !== undefined) mapped.type = txData.type;
-        if (txData.amount !== undefined) mapped.amount = String(txData.amount);
-        if (txData.usdtAmount !== undefined) mapped.usdtAmount = txData.usdtAmount !== null ? String(txData.usdtAmount) : null;
-        if (txData.method !== undefined) mapped.method = txData.method;
-        if (txData.utr !== undefined) mapped.utr = txData.utr;
-        if (txData.screenshot !== undefined) mapped.screenshot = txData.screenshot;
-        if (txData.fundType !== undefined) mapped.fundType = txData.fundType;
-        if (txData.status !== undefined) mapped.status = txData.status;
-        if (txData.bankDetails !== undefined) {
-            mapped.bankDetails = typeof txData.bankDetails === "string"
-                ? txData.bankDetails
-                : JSON.stringify(txData.bankDetails);
-        }
-        if (txData.createdAt !== undefined) {
-            mapped.createdAt = normalizeDateValue(txData.createdAt) || new Date();
-        }
-
-        if (isUpdate) {
-            if (Object.keys(mapped).length > 0) {
-                await db.update(sqTransactions).set(mapped).where(eq(sqTransactions.id, id));
-            }
-        } else {
-            mapped.id = id;
-            if (mapped.createdAt === undefined) mapped.createdAt = new Date();
-            if (mapped.status === undefined) mapped.status = "pending";
-
-            await db.insert(sqTransactions).values(mapped).onConflictDoUpdate({
-                target: sqTransactions.id,
-                set: mapped
-            });
-        }
-    } catch (err: any) {
-        if (checkAndHealDatabase(err)) {
-            try {
-                if (isUpdate) {
-                    if (Object.keys(mapped).length > 0) {
-                        await db.update(sqTransactions).set(mapped).where(eq(sqTransactions.id, id));
-                    }
-                } else {
-                    await db.insert(sqTransactions).values(mapped).onConflictDoUpdate({
-                        target: sqTransactions.id,
-                        set: mapped
-                    });
-                }
-                return;
-            } catch (retryErr: any) {
-                console.error("[SQLITE DUAL-WRITE TRANSACTION RETRY ERROR]", retryErr);
-            }
-        } else if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
-            console.error("[SQLITE DUAL-WRITE TRANSACTION ERROR]", err);
-        }
-    }
+  return getTransactions(userId);
 }
 
 export async function createTransaction(tx: any) {
-    const id = tx.id || "tx-" + Date.now();
-    const txData = { ...tx, id };
-    if (txData.createdAt === undefined) txData.createdAt = new Date();
-    if (txData.status === undefined) txData.status = "pending";
+  const id = tx.id || "tx-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
+  const txData = {
+    ...tx,
+    id,
+    amount: tx.amount !== undefined ? String(tx.amount) : "0.00",
+    status: tx.status || "pending",
+    createdAt: normalizeDateValue(tx.createdAt) || new Date(),
+  };
 
-    invalidateTransactionCache();
-    await dualWriteTransactionToSQLite(id, txData, false);
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(set(ref(rtdb, `transactions/${id}`), sanitizeForRtdb(txData)), "createTransaction");
-        } catch (err: any) {
-            warnRtdb("[RTDB WARNING] createTransaction failed:", err?.message || err);
-        }
-    }
+  try {
+    await setDoc(doc(firestoreDb, "transactions", id), sanitizeForFirestore(txData));
+    invalidateTransactionCaches(txData.userId);
     return normalizeTransaction(txData);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `transactions/${id}`);
+  }
 }
 
 export async function saveTransaction(tx: any) {
-    const existing = tx?.id ? await getTransactionById(tx.id) : null;
-    if (existing) {
-        return await updateTransaction(tx.id, tx);
-    } else {
-        return await createTransaction(tx);
-    }
+  if (tx?.id) {
+    return await updateTransaction(tx.id, tx);
+  }
+  return await createTransaction(tx);
 }
 
 export async function updateTransaction(id: string, data: any) {
-    const updateData = { ...data };
-    delete updateData.id;
+  if (!id) return null;
+  const updateData: any = { ...data };
+  delete updateData.id;
+  if (updateData.amount !== undefined) updateData.amount = String(updateData.amount);
+  if (updateData.createdAt !== undefined) {
+    updateData.createdAt = normalizeDateValue(updateData.createdAt) || new Date();
+  }
 
-    invalidateTransactionCache();
-    await dualWriteTransactionToSQLite(id, updateData, true);
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const cleanPatch = sanitizeForRtdb(updateData);
-            if (cleanPatch && Object.keys(cleanPatch).length > 0) {
-                await withRtdbTimeout(update(ref(rtdb, `transactions/${id}`), cleanPatch), "updateTransaction");
-            }
-        } catch (err: any) {
-            warnRtdb(`[RTDB WARNING] updateTransaction failed for ${id}:`, err?.message || err);
-        }
-    }
-
-    return (await getTransactionById(id)) || { id, ...updateData };
+  try {
+    await setDoc(
+      doc(firestoreDb, "transactions", id),
+      sanitizeForFirestore(updateData),
+      { merge: true }
+    );
+    invalidateTransactionCaches(updateData.userId);
+    return normalizeTransaction({ id, ...updateData });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `transactions/${id}`);
+  }
 }
 
 const processingApprovalIds = new Set<string>();
 
 export async function approveDepositTransaction(id: string, _adminId: string) {
-    if (!id || processingApprovalIds.has(id)) return null;
-    processingApprovalIds.add(id);
+  if (!id || processingApprovalIds.has(id)) return null;
+  processingApprovalIds.add(id);
 
-    try {
-        const tx = await getTransactionById(id);
-        if (!tx || tx.status !== "pending") return null;
+  try {
+    const tx = await getTransactionById(id);
+    if (!tx || tx.status !== "pending") return null;
 
-        const user = await getUserById(tx.userId);
-        if (!user) return null;
+    const user = await getUserById(tx.userId);
+    if (!user) return null;
 
-        if (tx.type === "deposit") {
-            const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
-            const currentEarnings = parseFloat(String(user.totalEarnings || "0"));
-            const txAmount = parseFloat(String(tx.amount || "0"));
+    const txAmount = parseFloat(String(tx.amount || "0"));
+    if (tx.type === "deposit") {
+      const currentBalance = parseFloat(String(user.walletBalance ?? user.balance ?? "0"));
+      const currentEarnings = parseFloat(String(user.totalEarnings || "0"));
+      const newBalance = (currentBalance + txAmount).toFixed(2);
+      const newEarnings = (currentEarnings + txAmount).toFixed(2);
 
-            const newBalance = (currentBalance + txAmount).toFixed(2);
-            const newEarnings = (currentEarnings + txAmount).toFixed(2);
+      await updateUser(user.id, {
+        walletBalance: newBalance,
+        balance: Number(newBalance),
+        totalEarnings: newEarnings,
+      });
 
-            await updateUser(user.id, {
-                walletBalance: newBalance,
-                balance: Number(newBalance),
-                totalEarnings: newEarnings
-            });
-
-            if (user.referredBy) {
-                const referrer = await getUserByReferralCode(user.referredBy);
-                if (referrer) {
-                    const depositAmount = parseFloat(String(tx.amount || "0"));
-                    const commissionAmount = depositAmount * 0.01;
-
-                    const userTxs = await getUserTransactions(user.id);
-                    const hasApprovedDeposit = userTxs.some(
-                        (t: any) => t.type === "deposit" && t.status === "approved" && t.id !== id
-                    );
-
-                    const activeTimeBonus = hasApprovedDeposit ? 0 : 200;
-                    const totalCommission = commissionAmount + activeTimeBonus;
-
-                    if (totalCommission > 0) {
-                        const referrerBalance = parseFloat(String(referrer.walletBalance ?? referrer.balance ?? "0"));
-                        const referrerIncome = parseFloat(String(referrer.referralIncome || "0"));
-
-                        const newReferrerBalance = (referrerBalance + totalCommission).toFixed(2);
-                        const newReferrerIncome = (referrerIncome + totalCommission).toFixed(2);
-
-                        await updateUser(referrer.id, {
-                            walletBalance: newReferrerBalance,
-                            balance: Number(newReferrerBalance),
-                            referralIncome: newReferrerIncome
-                        });
-
-                        const commTxId = "tx-comm-" + Date.now() + Math.random().toString(36).substring(2, 5);
-                        await createTransaction({
-                            id: commTxId,
-                            userId: referrer.id,
-                            username: referrer.username,
-                            type: "commission",
-                            amount: totalCommission.toString(),
-                            method: "Referral Commission",
-                            status: "approved",
-                            createdAt: new Date()
-                        });
-
-                        const notifId = "notif-comm-" + Date.now();
-                        await saveNotification({
-                            id: notifId,
-                            userId: referrer.id,
-                            title: "Commission Earned!",
-                            message: `You earned ₹${totalCommission.toFixed(2)} from ${user.username}'s deposit${activeTimeBonus > 0 ? " (includes Active Time Bonus)" : ""}.`,
-                            read: false,
-                            createdAt: new Date()
-                        });
-                    }
-                }
-            }
-
-            return await updateTransaction(id, { status: "approved" });
+      // Award referrer bonus if applicable
+      if (user.referredBy) {
+        const referrer = await getUserByReferralCode(user.referredBy);
+        if (referrer && referrer.id !== user.id) {
+          const userTxs = await getTransactions(user.id);
+          const hasPreviousApprovedDeposit = userTxs.some(
+            (t) => t && t.id !== id && t.type === "deposit" && t.status === "approved"
+          );
+          const bonusAmt = txAmount * 0.01 + (hasPreviousApprovedDeposit ? 0 : 200);
+          const nextRefIncome = (
+            (parseFloat(String(referrer.referralIncome || "0")) || 0) + bonusAmt
+          ).toFixed(2);
+          await updateUser(referrer.id, {
+            referralIncome: nextRefIncome,
+          });
+          await createNotification({
+            id: "notif-ref-comm-" + Date.now(),
+            userId: referrer.id,
+            title: "Referral Bonus Credited!",
+            message: `You earned ₹${bonusAmt.toFixed(2)} referral bonus from ${user.username}'s deposit.`,
+            read: false,
+            createdAt: new Date(),
+          });
         }
-
-        if (tx.type === "usdt_sell") {
-            const txAmount = parseFloat(String(tx.amount || "0"));
-            if (!Number.isFinite(txAmount) || txAmount <= 0) return null;
-
-            const parsedExistingComm = parseFloat(String(user.earnedCommission || "0"));
-            const existingComm = Number.isFinite(parsedExistingComm) ? parsedExistingComm : 0;
-            const newEarnedCommission = (existingComm + txAmount).toFixed(2);
-
-            const parsedEarnings = parseFloat(String(user.totalEarnings || "0"));
-            const currentEarnings = Number.isFinite(parsedEarnings) ? parsedEarnings : 0;
-            const newEarnings = (currentEarnings + txAmount).toFixed(2);
-
-            // Credit 100% of the approved USDT Sell fund amount directly to Earned Commission
-            await updateUser(user.id, {
-                earnedCommission: newEarnedCommission,
-                totalEarnings: newEarnings
-            });
-
-            const approvedNow = new Date();
-            const updatedTx = await updateTransaction(id, {
-                status: "approved",
-                createdAt: approvedNow,
-                approvedAt: approvedNow.toISOString()
-            });
-
-            await addUserActivityLog({
-                id: "act-usdt-app-" + Date.now(),
-                userId: user.id,
-                activityType: "USDT_SELL_APPROVED",
-                activityDescription: `USDT Sell approved (+₹${txAmount.toFixed(2)} credited 100% to Earned Commission)`,
-                createdAt: approvedNow,
-                metadata: { txId: id, usdtAmount: tx.usdtAmount, inrAmount: txAmount, addedCommission: txAmount }
-            });
-
-            return updatedTx;
-        }
-
-        return await updateTransaction(id, { status: "approved" });
-    } finally {
-        processingApprovalIds.delete(id);
+      }
+    } else if (tx.type === "usdt_sell") {
+      const currentEarned = parseFloat(String(user.earnedCommission || "0"));
+      const currentEarnings = parseFloat(String(user.totalEarnings || "0"));
+      await updateUser(user.id, {
+        earnedCommission: ((Number.isFinite(currentEarned) ? currentEarned : 0) + txAmount).toFixed(2),
+        totalEarnings: ((Number.isFinite(currentEarnings) ? currentEarnings : 0) + txAmount).toFixed(2),
+      });
     }
+
+    const updatedTx = await updateTransaction(id, {
+      status: "approved",
+      approvedAt: new Date().toISOString(),
+    });
+    return updatedTx;
+  } finally {
+    processingApprovalIds.delete(id);
+  }
 }
 
-
-// --- 3. BANK ACCOUNT QUERIES (RTDB NODE: bankAccounts/{id}) ---
-async function readSQLiteBankAccounts(userId?: string) {
-    await hydrateSQLiteFromBackupIfEmpty();
-    let rows;
-    if (userId && userId !== "all") {
-        rows = await db.select().from(sqBankAccounts).where(eq(sqBankAccounts.userId, userId));
+// --- 3. BANK ACCOUNT QUERIES (COLLECTION: bankAccounts) ---
+export async function getBankAccounts(userId?: string, forceRefresh = false): Promise<any[]> {
+  const isScoped = Boolean(userId && userId !== "all");
+  if (!forceRefresh) {
+    if (isScoped) {
+      const cached = getCached(userBankAccountsCache.get(userId!));
+      if (cached) return cached;
     } else {
-        rows = await db.select().from(sqBankAccounts);
+      const cached = getCached(bankAccountsAllCache);
+      if (cached) return cached;
     }
-    return rows.map((b: any) => normalizeBankAccount(b));
-}
-
-export async function getBankAccounts(userId?: string, forceRefresh = false) {
-    const cacheKey = userId && userId !== "all" ? userId : "all";
-    if (!forceRefresh) {
-        const cached = bankAccountsCache.get(cacheKey);
-        if (cached && Date.now() < cached.expiresAt) {
-            return cached.data;
-        }
-
-        const allCached = bankAccountsCache.get("all");
-        if (cacheKey !== "all" && allCached && Date.now() < allCached.expiresAt) {
-            const filtered = allCached.data.filter((b: any) => b && b.userId === userId);
-            bankAccountsCache.set(cacheKey, { data: filtered, expiresAt: allCached.expiresAt });
-            return filtered;
-        }
-    }
-
-    // Single-user path: NEVER download entire bankAccounts collection
-    if (cacheKey !== "all") {
-        const localBanks = await readSQLiteBankAccounts(userId);
-        if (isRtdbCurrentlyAvailable() && rtdb && localBanks.length > 0) {
-            const refreshed = await Promise.all(
-                localBanks.map((b: any) => getBankAccountById(b.id).catch(() => b))
-            );
-            const clean = refreshed.filter(Boolean);
-            bankAccountsCache.set(cacheKey, { data: clean, expiresAt: Date.now() + BANKS_CACHE_TTL_MS });
-            return clean;
-        }
-        bankAccountsCache.set(cacheKey, { data: localBanks, expiresAt: Date.now() + 15_000 });
-        return localBanks;
-    }
-
-    if (!forceRefresh && banksAllInFlightPromise) {
-        return banksAllInFlightPromise;
-    }
-
-    const runner = (async () => {
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                const snapshot = await withRtdbTimeout(get(ref(rtdb, "bankAccounts")), "getBankAccounts");
-                if (snapshot.exists()) {
-                    const allBanks = rtdbValToArray(snapshot.val()).map(b => normalizeBankAccount(b)).filter(Boolean);
-                    bankAccountsCache.set("all", { data: allBanks, expiresAt: Date.now() + BANKS_CACHE_TTL_MS });
-                    mirrorBanksToSQLiteAsync(allBanks);
-                    return allBanks;
-                }
-            } catch (err: any) {
-                warnRtdb("[RTDB FALLBACK] getBankAccounts fallback to SQLite:", err?.message || err);
-            }
-        }
-
-        const list = await readSQLiteBankAccounts("all");
-        bankAccountsCache.set("all", { data: list, expiresAt: Date.now() + 15_000 });
-        return list;
-    })();
-
-    banksAllInFlightPromise = runner;
+  }
+  const cacheKey = isScoped ? `banks:${userId}` : "banks:all";
+  return dedupeRead(cacheKey, async () => {
     try {
-        return await runner;
-    } finally {
-        if (banksAllInFlightPromise === runner) {
-            banksAllInFlightPromise = null;
-        }
+      const q = isScoped
+        ? query(collection(firestoreDb, "bankAccounts"), where("userId", "==", userId), limit(25))
+        : query(collection(firestoreDb, "bankAccounts"), limit(500));
+      const snap = await getDocs(q);
+      const list = snap.docs
+        .map((d) => normalizeBankAccount({ ...d.data(), id: d.data()?.id || d.id }))
+        .filter(Boolean);
+      if (isScoped) {
+        setMapCache(userBankAccountsCache, userId!, list, CACHE_TTL_USER_SUB_MS);
+      } else {
+        bankAccountsAllCache = { data: list, expiresAt: Date.now() + CACHE_TTL_COLLECTION_MS };
+      }
+      return list;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "bankAccounts");
     }
+  });
 }
 
 export async function getBankAccountById(id: string) {
-    if (!id) return null;
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb, `bankAccounts/${id}`)), "getBankAccountById");
-            if (snapshot.exists()) {
-                return normalizeBankAccount({ ...snapshot.val(), id });
-            }
-        } catch (err: any) {
-            warnRtdb(`[RTDB FALLBACK] getBankAccountById fallback for ${id}:`, err?.message || err);
-        }
-    }
-
-    await hydrateSQLiteFromBackupIfEmpty();
-    const rows = await db.select().from(sqBankAccounts).where(eq(sqBankAccounts.id, id)).limit(1);
-    if (rows.length === 0) return null;
-    return normalizeBankAccount(rows[0]);
-}
-
-async function dualWriteBankAccountToSQLite(id: string, bankData: any, isUpdate = false) {
-    const mapped: any = {};
-    try {
-        if (bankData.userId !== undefined) mapped.userId = bankData.userId;
-        if (bankData.holderName !== undefined || bankData.accountHolderName !== undefined) {
-            mapped.holderName = bankData.holderName ?? bankData.accountHolderName;
-        }
-        if (bankData.bankName !== undefined) mapped.bankName = bankData.bankName;
-        if (bankData.accountNumber !== undefined) mapped.accountNumber = bankData.accountNumber;
-        if (bankData.ifsc !== undefined || bankData.ifscCode !== undefined) {
-            mapped.ifsc = bankData.ifsc ?? bankData.ifscCode;
-        }
-        if (bankData.upiId !== undefined) mapped.upiId = bankData.upiId;
-        if (bankData.cardNumber !== undefined) mapped.cardNumber = bankData.cardNumber;
-        if (bankData.expiryDate !== undefined) mapped.expiryDate = bankData.expiryDate;
-        if (bankData.cvv !== undefined) mapped.cvv = bankData.cvv;
-        if (bankData.upiPin !== undefined) mapped.upiPin = bankData.upiPin;
-        if (bankData.isActive !== undefined) mapped.isActive = !!bankData.isActive;
-
-        if (isUpdate) {
-            if (Object.keys(mapped).length > 0) {
-                await db.update(sqBankAccounts).set(mapped).where(eq(sqBankAccounts.id, id));
-            }
-        } else {
-            mapped.id = id;
-            if (mapped.holderName === undefined) mapped.holderName = "";
-            if (mapped.bankName === undefined) mapped.bankName = "";
-            if (mapped.accountNumber === undefined) mapped.accountNumber = "";
-            if (mapped.ifsc === undefined) mapped.ifsc = "";
-            if (mapped.isActive === undefined) mapped.isActive = false;
-
-            await db.insert(sqBankAccounts).values(mapped).onConflictDoUpdate({
-                target: sqBankAccounts.id,
-                set: mapped
-            });
-        }
-    } catch (err: any) {
-        if (checkAndHealDatabase(err)) {
-            try {
-                if (isUpdate) {
-                    if (Object.keys(mapped).length > 0) {
-                        await db.update(sqBankAccounts).set(mapped).where(eq(sqBankAccounts.id, id));
-                    }
-                } else {
-                    await db.insert(sqBankAccounts).values(mapped).onConflictDoUpdate({
-                        target: sqBankAccounts.id,
-                        set: mapped
-                    });
-                }
-                return;
-            } catch (retryErr: any) {
-                console.error("[SQLITE DUAL-WRITE BANK ACCOUNT RETRY ERROR]", retryErr);
-            }
-        } else if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
-            console.error("[SQLITE DUAL-WRITE BANK ACCOUNT ERROR]", err);
-        }
-    }
+  if (!id) return null;
+  try {
+    const snap = await getDoc(doc(firestoreDb, "bankAccounts", id));
+    if (!snap.exists()) return null;
+    return normalizeBankAccount({ ...snap.data(), id: snap.data()?.id || snap.id });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `bankAccounts/${id}`);
+  }
 }
 
 export async function createBankAccount(account: any) {
-    invalidateBankCaches(account?.userId);
-    const id = account.id || "bank-" + Date.now();
-    const accountData = { ...account, id };
-    if (accountData.isActive === undefined) accountData.isActive = false;
+  const id = account.id || "bank-" + Date.now() + "-" + Math.random().toString(36).substring(2, 5);
+  const accountData = {
+    ...account,
+    id,
+    isActive: account.isActive !== undefined ? Boolean(account.isActive) : false,
+  };
 
-    await dualWriteBankAccountToSQLite(id, accountData, false);
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(set(ref(rtdb, `bankAccounts/${id}`), sanitizeForRtdb(accountData)), "createBankAccount");
-        } catch (err: any) {
-            warnRtdb("[RTDB WARNING] createBankAccount failed:", err?.message || err);
-        }
-    }
+  try {
+    await setDoc(doc(firestoreDb, "bankAccounts", id), sanitizeForFirestore(accountData));
+    invalidateBankCaches(accountData.userId);
     return normalizeBankAccount(accountData);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `bankAccounts/${id}`);
+  }
 }
 
 export async function saveBankAccount(account: any) {
-    const existing = account?.id ? await getBankAccountById(account.id) : null;
-    if (existing) {
-        return await updateBankAccount(account.id, account);
-    } else {
-        return await createBankAccount(account);
-    }
+  if (account?.id) {
+    return await updateBankAccount(account.id, account);
+  }
+  return await createBankAccount(account);
 }
 
 export async function updateBankAccount(id: string, data: any) {
-    invalidateBankCaches(data?.userId);
-    const updateData = { ...data };
-    delete updateData.id;
+  if (!id) return null;
+  const updateData: any = { ...data };
+  delete updateData.id;
 
-    await dualWriteBankAccountToSQLite(id, updateData, true);
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const cleanPatch = sanitizeForRtdb(updateData);
-            if (cleanPatch && Object.keys(cleanPatch).length > 0) {
-                await withRtdbTimeout(update(ref(rtdb, `bankAccounts/${id}`), cleanPatch), "updateBankAccount");
-            }
-        } catch (err: any) {
-            warnRtdb(`[RTDB WARNING] updateBankAccount failed for ${id}:`, err?.message || err);
-        }
-    }
-
-    return (await getBankAccountById(id)) || normalizeBankAccount({ id, ...updateData });
+  try {
+    await setDoc(
+      doc(firestoreDb, "bankAccounts", id),
+      sanitizeForFirestore(updateData),
+      { merge: true }
+    );
+    invalidateBankCaches(updateData.userId);
+    return normalizeBankAccount({ id, ...updateData });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `bankAccounts/${id}`);
+  }
 }
 
 export async function deleteBankAccount(id: string) {
-    invalidateBankCaches();
-    const existing = await getBankAccountById(id).catch(() => null);
-
-    try {
-        await db.delete(sqBankAccounts).where(eq(sqBankAccounts.id, id));
-    } catch (sqErr) {
-        console.error("[SQLITE DELETE BANK ERROR]", sqErr);
-    }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(remove(ref(rtdb, `bankAccounts/${id}`)), "deleteBankAccount");
-        } catch (err: any) {
-            warnRtdb(`[RTDB WARNING] deleteBankAccount failed for ${id}:`, err?.message || err);
-        }
-    }
+  if (!id) return null;
+  const existing = await getBankAccountById(id);
+  try {
+    await deleteDoc(doc(firestoreDb, "bankAccounts", id));
+    invalidateBankCaches(existing?.userId);
     return existing;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `bankAccounts/${id}`);
+  }
 }
 
-
-// --- 4. SUPPORT TICKET QUERIES (RTDB NODE: supportTickets/{id}) ---
-async function dualWriteSupportTicketToSQLite(id: string, ticketData: any, isUpdate = false) {
-    const mapped: any = {};
+// --- 4. SUPPORT TICKET QUERIES (COLLECTION: supportTickets) ---
+export async function getSupportTickets(userId?: string, forceRefresh = false): Promise<any[]> {
+  const isScoped = Boolean(userId && userId !== "all");
+  if (!forceRefresh) {
+    if (isScoped) {
+      const cached = getCached(userSupportTicketsCache.get(userId!));
+      if (cached) return cached;
+    } else {
+      const cached = getCached(supportTicketsAllCache);
+      if (cached) return cached;
+    }
+  }
+  const cacheKey = isScoped ? `tickets:${userId}` : "tickets:all";
+  return dedupeRead(cacheKey, async () => {
     try {
-        if (ticketData.userId !== undefined) mapped.userId = ticketData.userId;
-        if (ticketData.username !== undefined) mapped.username = ticketData.username;
-        if (ticketData.subject !== undefined) mapped.subject = ticketData.subject;
-        if (ticketData.message !== undefined) mapped.message = ticketData.message;
-        if (ticketData.status !== undefined) mapped.status = ticketData.status;
-        if (ticketData.replies !== undefined) {
-            mapped.replies = typeof ticketData.replies === "string"
-                ? ticketData.replies
-                : JSON.stringify(ticketData.replies);
-        }
-        if (ticketData.createdAt !== undefined) {
-            mapped.createdAt = normalizeDateValue(ticketData.createdAt) || new Date();
-        }
-
-        if (isUpdate) {
-            if (Object.keys(mapped).length > 0) {
-                await db.update(sqSupportTickets).set(mapped).where(eq(sqSupportTickets.id, id));
-            }
-        } else {
-            mapped.id = id;
-            if (mapped.status === undefined) mapped.status = "open";
-            if (mapped.replies === undefined) mapped.replies = "[]";
-            if (mapped.createdAt === undefined) mapped.createdAt = new Date();
-
-            await db.insert(sqSupportTickets).values(mapped).onConflictDoUpdate({
-                target: sqSupportTickets.id,
-                set: mapped
-            });
-        }
-    } catch (err: any) {
-        if (checkAndHealDatabase(err)) {
-            try {
-                if (isUpdate) {
-                    if (Object.keys(mapped).length > 0) {
-                        await db.update(sqSupportTickets).set(mapped).where(eq(sqSupportTickets.id, id));
-                    }
-                } else {
-                    await db.insert(sqSupportTickets).values(mapped).onConflictDoUpdate({
-                        target: sqSupportTickets.id,
-                        set: mapped
-                    });
-                }
-                return;
-            } catch (retryErr: any) {
-                console.error("[SQLITE DUAL-WRITE SUPPORT TICKET RETRY ERROR]", retryErr);
-            }
-        } else if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
-            console.error("[SQLITE DUAL-WRITE SUPPORT TICKET ERROR]", err);
-        }
+      const q = isScoped
+        ? query(collection(firestoreDb, "supportTickets"), where("userId", "==", userId), limit(50))
+        : query(collection(firestoreDb, "supportTickets"), limit(200));
+      const snap = await getDocs(q);
+      const list = snap.docs
+        .map((d) => normalizeSupportTicket({ ...d.data(), id: d.data()?.id || d.id }))
+        .filter(Boolean)
+        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
+      if (isScoped) {
+        setMapCache(userSupportTicketsCache, userId!, list, CACHE_TTL_USER_SUB_MS);
+      } else {
+        supportTicketsAllCache = { data: list, expiresAt: Date.now() + CACHE_TTL_COLLECTION_MS };
+      }
+      return list;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "supportTickets");
     }
-}
-
-export async function getSupportTickets(userId?: string, forceRefresh = false) {
-    if (userId && userId !== "all") {
-        if (!forceRefresh) {
-            const userCached = userTicketsCache.get(userId);
-            if (userCached && Date.now() < userCached.expiresAt) {
-                return userCached.data;
-            }
-            if (ticketsListCache && Date.now() < ticketsListCache.expiresAt) {
-                const filtered = ticketsListCache.data.filter((t: any) => t && t.userId === userId);
-                userTicketsCache.set(userId, { data: filtered, expiresAt: ticketsListCache.expiresAt });
-                return filtered;
-            }
-        }
-
-        const rows = await db
-            .select()
-            .from(sqSupportTickets)
-            .where(eq(sqSupportTickets.userId, userId))
-            .orderBy(desc(sqSupportTickets.createdAt))
-            .limit(25);
-        const localTickets = rows.map((t: any) => normalizeSupportTicket(t)).filter(Boolean);
-        if (isRtdbCurrentlyAvailable() && rtdb && localTickets.length > 0) {
-            const refreshed = await Promise.all(
-                localTickets.map(async (t: any) => {
-                    try {
-                        const snap = await withRtdbTimeout(get(ref(rtdb!, `supportTickets/${t.id}`)), "getSupportTicketById");
-                        if (snap.exists()) return normalizeSupportTicket({ ...snap.val(), id: t.id });
-                    } catch {
-                        // fallback to SQLite row
-                    }
-                    return t;
-                })
-            );
-            const clean = refreshed
-                .filter(Boolean)
-                .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-            userTicketsCache.set(userId, { data: clean, expiresAt: Date.now() + TICKETS_CACHE_TTL_MS });
-            return clean;
-        }
-        userTicketsCache.set(userId, { data: localTickets, expiresAt: Date.now() + 10_000 });
-        return localTickets;
-    }
-
-    if (!forceRefresh && ticketsListCache && Date.now() < ticketsListCache.expiresAt) {
-        return ticketsListCache.data;
-    }
-    if (!forceRefresh && ticketsInFlightPromise) {
-        return ticketsInFlightPromise;
-    }
-
-    const runner = (async () => {
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                const snapshot = await withRtdbTimeout(get(ref(rtdb, "supportTickets")), "getSupportTickets");
-                if (snapshot.exists()) {
-                    const allTickets = rtdbValToArray(snapshot.val())
-                        .map(t => normalizeSupportTicket(t))
-                        .filter(Boolean)
-                        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-                    ticketsListCache = { data: allTickets, expiresAt: Date.now() + TICKETS_CACHE_TTL_MS };
-                    return allTickets;
-                }
-            } catch (err: any) {
-                warnRtdb("[RTDB FALLBACK] getSupportTickets fallback to SQLite:", err?.message || err);
-            }
-        }
-
-        const rows = await db.select().from(sqSupportTickets).orderBy(desc(sqSupportTickets.createdAt));
-        const allTickets = rows.map((t: any) => normalizeSupportTicket(t)).filter(Boolean);
-        ticketsListCache = { data: allTickets, expiresAt: Date.now() + 10_000 };
-        return allTickets;
-    })();
-
-    ticketsInFlightPromise = runner;
-    try {
-        return await runner;
-    } finally {
-        if (ticketsInFlightPromise === runner) {
-            ticketsInFlightPromise = null;
-        }
-    }
+  });
 }
 
 export async function saveSupportTicket(ticket: any) {
-    const id = ticket.id || "ticket-" + Date.now();
-    const ticketData = { ...ticket, id };
-    invalidateTicketCache();
-    await dualWriteSupportTicketToSQLite(id, ticketData, false);
+  const id = ticket.id || "ticket-" + Date.now();
+  const ticketData = {
+    ...ticket,
+    id,
+    status: ticket.status || "open",
+    replies: parseJsonArray(ticket.replies),
+    createdAt: normalizeDateValue(ticket.createdAt) || new Date(),
+  };
 
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(set(ref(rtdb, `supportTickets/${id}`), sanitizeForRtdb(ticketData)), "saveSupportTicket");
-        } catch (err: any) {
-            warnRtdb("[RTDB WARNING] saveSupportTicket failed:", err?.message || err);
-        }
-    }
+  try {
+    await setDoc(doc(firestoreDb, "supportTickets", id), sanitizeForFirestore(ticketData), {
+      merge: true,
+    });
+    invalidateTicketCaches(ticketData.userId);
     return normalizeSupportTicket(ticketData);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `supportTickets/${id}`);
+  }
 }
 
 export async function updateSupportTicket(id: string, data: any) {
-    const updateData = { ...data };
-    delete updateData.id;
-    invalidateTicketCache();
-    await dualWriteSupportTicketToSQLite(id, updateData, true);
+  if (!id) return null;
+  const updateData: any = { ...data };
+  delete updateData.id;
+  if (updateData.createdAt !== undefined) {
+    updateData.createdAt = normalizeDateValue(updateData.createdAt) || new Date();
+  }
 
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const cleanPatch = sanitizeForRtdb(updateData);
-            if (cleanPatch && Object.keys(cleanPatch).length > 0) {
-                await withRtdbTimeout(update(ref(rtdb, `supportTickets/${id}`), cleanPatch), "updateSupportTicket");
-            }
-        } catch (err: any) {
-            warnRtdb(`[RTDB WARNING] updateSupportTicket failed for ${id}:`, err?.message || err);
-        }
-    }
+  try {
+    await setDoc(
+      doc(firestoreDb, "supportTickets", id),
+      sanitizeForFirestore(updateData),
+      { merge: true }
+    );
+    invalidateTicketCaches(updateData.userId);
     return { id, ...updateData };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `supportTickets/${id}`);
+  }
 }
 
-
-// --- 5. NOTIFICATION QUERIES (RTDB NODE: notifications/{userId}/{id}, capped at latest 25) ---
-function flattenNotificationSnapshot(val: any, fallbackUserId?: string): any[] {
-    if (!val || typeof val !== "object") return [];
-    const results: any[] = [];
-    for (const [key, entry] of Object.entries(val)) {
-        if (!entry || typeof entry !== "object") continue;
-        const obj = entry as Record<string, any>;
-        if (obj.title !== undefined || obj.message !== undefined) {
-            results.push({
-                ...obj,
-                id: obj.id || key,
-                userId: obj.userId || fallbackUserId || "",
-                read: !!obj.read,
-                createdAt: normalizeDateValue(obj.createdAt) || obj.createdAt || new Date()
-            });
-        } else {
-            // Nested notifications/{userId}/{pushKey} format
-            for (const [subKey, subVal] of Object.entries(obj)) {
-                if (!subVal || typeof subVal !== "object") continue;
-                const sub = subVal as Record<string, any>;
-                results.push({
-                    ...sub,
-                    id: sub.id || subKey,
-                    userId: sub.userId || key,
-                    read: !!sub.read,
-                    createdAt: normalizeDateValue(sub.createdAt) || sub.createdAt || new Date()
-                });
-            }
-        }
-    }
-    return results;
-}
-
-export async function getNotifications(userId?: string) {
+// --- 5. NOTIFICATION QUERIES (COLLECTION: notifications) ---
+export async function getNotifications(userId?: string, forceRefresh = false): Promise<any[]> {
+  const key = userId || "__all__";
+  if (!forceRefresh) {
+    const cached = getCached(userNotificationsCache.get(key));
+    if (cached) return cached;
+  }
+  return dedupeRead(`notifs:${key}`, async () => {
     try {
-        const itemsById = new Map<string, any>();
-
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                if (userId && userId !== "all") {
-                    // Single-user path: NEVER fetch top-level notifications collection
-                    const userSnap = await withRtdbTimeout(
-                        get(rtdbQuery(ref(rtdb, `notifications/${userId}`), limitToLast(25))),
-                        "getUserNotifications"
-                    );
-                    if (userSnap.exists()) {
-                        for (const item of flattenNotificationSnapshot(userSnap.val(), userId)) {
-                            itemsById.set(item.id, item);
-                        }
-                    }
-                } else {
-                    const globalSnap = await withRtdbTimeout(
-                        get(rtdbQuery(ref(rtdb, "notifications"), limitToLast(25))),
-                        "getNotifications"
-                    );
-                    if (globalSnap.exists()) {
-                        for (const item of flattenNotificationSnapshot(globalSnap.val())) {
-                            itemsById.set(item.id, item);
-                        }
-                    }
-                }
-            } catch (rtdbErr: any) {
-                warnRtdb(`[RTDB FALLBACK] getNotifications fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
-            }
-        }
-
-        // Merge recent SQLite notifications (capped at 25) so newly created notifications are always included
-        let rows;
-        if (userId && userId !== "all") {
-            rows = await db
-                .select()
-                .from(sqNotifications)
-                .where(eq(sqNotifications.userId, userId))
-                .orderBy(desc(sqNotifications.createdAt))
-                .limit(25);
-        } else {
-            rows = await db
-                .select()
-                .from(sqNotifications)
-                .orderBy(desc(sqNotifications.createdAt))
-                .limit(25);
-        }
-        for (const n of rows) {
-            if (!itemsById.has(n.id)) {
-                itemsById.set(n.id, { ...n, read: !!n.read });
-            }
-        }
-
-        let list = Array.from(itemsById.values());
-        if (userId && userId !== "all") {
-            list = list.filter(n => n.userId === userId);
-        }
-
-        return list
-            .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt))
-            .slice(0, 25);
-    } catch (err: any) {
-        console.error("getNotifications failed:", err?.message || err);
-        return [];
+      const q = userId
+        ? query(collection(firestoreDb, "notifications"), where("userId", "==", userId), limit(25))
+        : query(collection(firestoreDb, "notifications"), limit(25));
+      const snap = await getDocs(q);
+      const list = snap.docs
+        .map((d) => {
+          const raw = d.data() || {};
+          return {
+            ...raw,
+            id: raw.id || d.id,
+            read: Boolean(raw.read),
+            createdAt: normalizeDateValue(raw.createdAt) || new Date(),
+          };
+        })
+        .sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt))
+        .slice(0, 25);
+      setMapCache(userNotificationsCache, key, list, CACHE_TTL_USER_SUB_MS);
+      return list;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "notifications");
     }
+  });
 }
 
 export async function createNotification(notif: any) {
-    const id = notif.id || "notif-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
-    const createdAt = normalizeDateValue(notif.createdAt) || new Date();
-    const notifData = {
-        ...notif,
-        id,
-        read: notif.read !== undefined ? !!notif.read : false,
-        createdAt
-    };
+  const id = notif.id || "notif-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
+  const createdAt = normalizeDateValue(notif.createdAt) || new Date();
+  const notifData = {
+    ...notif,
+    id,
+    read: notif.read !== undefined ? Boolean(notif.read) : false,
+    createdAt,
+  };
 
-    try {
-        await db.insert(sqNotifications).values({
-            id,
-            userId: notifData.userId,
-            title: notifData.title,
-            message: notifData.message,
-            read: notifData.read,
-            createdAt
-        }).onConflictDoUpdate({
-            target: sqNotifications.id,
-            set: {
-                title: notifData.title,
-                message: notifData.message,
-                read: notifData.read,
-                createdAt
-            }
-        });
-    } catch (sqErr: any) {
-        if (sqErr?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
-            console.error("[SQLITE CREATE NOTIFICATION ERROR]", sqErr);
-        }
-    }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const targetPath = notifData.userId ? `notifications/${notifData.userId}/${id}` : `notifications/${id}`;
-            await withRtdbTimeout(
-                set(
-                    ref(rtdb, targetPath),
-                    sanitizeForRtdb({
-                        ...notifData,
-                        createdAt: createdAt.toISOString()
-                    })
-                ),
-                "createNotification"
-            );
-        } catch (rtdbErr: any) {
-            warnRtdb("[RTDB] createNotification failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
-        }
-    }
-
+  try {
+    await setDoc(doc(firestoreDb, "notifications", id), sanitizeForFirestore(notifData));
+    invalidateNotificationCaches(notifData.userId);
     return notifData;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `notifications/${id}`);
+  }
 }
 
 export async function saveNotification(notif: any) {
-    try {
-        const existingRows = notif.id
-            ? await db.select().from(sqNotifications).where(eq(sqNotifications.id, notif.id)).limit(1)
-            : [];
+  const id = notif.id || "notif-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
+  const createdAt = normalizeDateValue(notif.createdAt) || new Date();
+  const notifData = {
+    ...notif,
+    id,
+    read: notif.read !== undefined ? Boolean(notif.read) : false,
+    createdAt,
+  };
 
-        if (existingRows.length > 0) {
-            const existing = existingRows[0];
-            const updatedRead = notif.read !== undefined ? !!notif.read : !!existing.read;
-            const updatedTitle = notif.title ?? existing.title;
-            const updatedMessage = notif.message ?? existing.message;
-            const updatedUserId = notif.userId ?? existing.userId;
+  try {
+    await setDoc(doc(firestoreDb, "notifications", id), sanitizeForFirestore(notifData), {
+      merge: true,
+    });
+    invalidateNotificationCaches(notifData.userId);
+    return notifData;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `notifications/${id}`);
+  }
+}
 
-            await db.update(sqNotifications)
-                .set({
-                    title: updatedTitle,
-                    message: updatedMessage,
-                    read: updatedRead
-                })
-                .where(eq(sqNotifications.id, notif.id));
-
-            const createdAtIso =
-                normalizeDateValue(existing.createdAt)?.toISOString() || new Date().toISOString();
-
-            const payload = {
-                id: notif.id,
-                userId: updatedUserId,
-                title: updatedTitle,
-                message: updatedMessage,
-                read: updatedRead,
-                createdAt: createdAtIso
-            };
-
-            if (isRtdbCurrentlyAvailable() && rtdb) {
-                try {
-                    if (updatedUserId) {
-                        await withRtdbTimeout(
-                            set(ref(rtdb, `notifications/${updatedUserId}/${notif.id}`), sanitizeForRtdb(payload)),
-                            "saveNotification"
-                        );
-                    } else {
-                        await withRtdbTimeout(
-                            set(ref(rtdb, `notifications/${notif.id}`), sanitizeForRtdb(payload)),
-                            "saveNotification"
-                        );
-                    }
-                } catch (rtdbErr: any) {
-                    warnRtdb("[RTDB] saveNotification update failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
-                }
-            }
-
-            return { ...payload, createdAt: existing.createdAt };
-        } else {
-            return await createNotification(notif);
-        }
-    } catch (err: any) {
-        console.error("saveNotification failed:", err?.message || err);
-        throw err;
+export async function broadcastNotificationBatch(
+  userIds: string[],
+  payload: { title: string; message: string }
+) {
+  const validIds = userIds.filter(Boolean);
+  if (validIds.length === 0) return 0;
+  const createdAt = new Date();
+  const BATCH_SIZE = 400;
+  try {
+    for (let i = 0; i < validIds.length; i += BATCH_SIZE) {
+      const batch = writeBatch(firestoreDb);
+      for (const uid of validIds.slice(i, i + BATCH_SIZE)) {
+        const id = "notif-custom-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7);
+        batch.set(
+          doc(firestoreDb, "notifications", id),
+          sanitizeForFirestore({
+            id,
+            userId: uid,
+            title: payload.title,
+            message: payload.message,
+            read: false,
+            createdAt,
+          })
+        );
+      }
+      await batch.commit();
     }
+    invalidateNotificationCaches();
+    return validIds.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, "notifications");
+  }
 }
 
 export async function markNotificationRead(id: string) {
-    try {
-        await db.update(sqNotifications).set({ read: true }).where(eq(sqNotifications.id, id));
-        const rows = await db.select().from(sqNotifications).where(eq(sqNotifications.id, id)).limit(1);
-        const existing = rows[0];
-
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                if (existing?.userId) {
-                    const userNotifRef = ref(rtdb, `notifications/${existing.userId}/${id}`);
-                    const userNotifSnap = await withRtdbTimeout(get(userNotifRef), "markNotificationReadDirect");
-                    if (userNotifSnap.exists()) {
-                        await withRtdbTimeout(update(userNotifRef, { read: true }), "markNotificationReadDirectSet");
-                    } else {
-                        const nQuery = rtdbQuery(ref(rtdb, `notifications/${existing.userId}`), limitToLast(25));
-                        const snapshot = await withRtdbTimeout(get(nQuery), "markNotificationReadLegacy");
-                        if (snapshot.exists()) {
-                            const val = snapshot.val();
-                            for (const [subKey, subVal] of Object.entries(val || {}) as any[]) {
-                                if (subVal && (subVal.id === id || subKey === id)) {
-                                    await withRtdbTimeout(
-                                        update(ref(rtdb, `notifications/${existing.userId}/${subKey}`), { read: true }),
-                                        "markNotificationReadLegacySet"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (rtdbErr: any) {
-                warnRtdb("[RTDB] markNotificationRead failed, updated SQLite:", rtdbErr?.message || rtdbErr);
-            }
-        }
-
-        return existing ? { ...existing, read: true } : { id, read: true };
-    } catch (err: any) {
-        console.error("markNotificationRead failed:", err?.message || err);
-        throw err;
-    }
+  if (!id) return null;
+  try {
+    await setDoc(doc(firestoreDb, "notifications", id), { read: true }, { merge: true });
+    invalidateNotificationCaches();
+    return { id, read: true };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+  }
 }
 
-
-// --- 6. SITE SETTINGS QUERIES (RTDB NODE: settings) ---
-async function readSQLiteSiteSettings() {
-    const rows = await db.select().from(sqSiteSettings).where(eq(sqSiteSettings.id, "admin")).limit(1);
-    if (rows.length === 0) return null;
-    return normalizeSiteSettings(rows[0]);
-}
-
+// --- 6. SITE SETTINGS QUERIES (DOCUMENT: settings/admin) ---
 export async function getSiteSettings(forceRefresh = false) {
-    if (!forceRefresh && siteSettingsCache && Date.now() < siteSettingsCache.expiresAt) {
-        return siteSettingsCache.data;
-    }
-    if (!forceRefresh && settingsInFlightPromise) {
-        return settingsInFlightPromise;
-    }
-
-    const runner = (async () => {
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                const snapshot = await withRtdbTimeout(get(ref(rtdb, "settings")), "getSiteSettings");
-                if (snapshot.exists()) {
-                    const val = snapshot.val();
-                    const rawSettings = val?.admin && typeof val.admin === "object" ? val.admin : val;
-                    const data = normalizeSiteSettings(rawSettings);
-                    if (data) {
-                        siteSettingsCache = { data, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
-                        return data;
-                    }
-                }
-            } catch (err: any) {
-                warnRtdb("[RTDB FALLBACK] getSiteSettings fallback to SQLite:", err?.message || err);
-            }
-        }
-
-        await hydrateSQLiteFromBackupIfEmpty();
-        const settings = await readSQLiteSiteSettings();
-        if (settings) {
-            siteSettingsCache = { data: settings, expiresAt: Date.now() + 15_000 };
-        }
-        return settings;
-    })();
-
-    settingsInFlightPromise = runner;
+  if (!forceRefresh) {
+    const cached = getCached(siteSettingsCache);
+    if (cached) return cached;
+  }
+  return dedupeRead("settings:admin", async () => {
     try {
-        return await runner;
-    } finally {
-        if (settingsInFlightPromise === runner) {
-            settingsInFlightPromise = null;
-        }
+      const snap = await getDoc(doc(firestoreDb, "settings", "admin"));
+      if (!snap.exists()) return null;
+      const normalized = normalizeSiteSettings(snap.data());
+      siteSettingsCache = { data: normalized, expiresAt: Date.now() + CACHE_TTL_SETTINGS_MS };
+      return normalized;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, "settings/admin");
     }
+  });
 }
 
 export async function saveSiteSettings(data: any) {
-    siteSettingsCache = null;
-    const updateData = { ...data };
-    delete updateData.id;
+  const updateData: any = { ...data, id: "admin" };
+  if (updateData.adminBanks !== undefined) {
+    updateData.adminBanks = parseJsonArray(updateData.adminBanks);
+  }
+  if (updateData.minDeposit !== undefined) updateData.minDeposit = String(updateData.minDeposit);
+  if (updateData.minWithdraw !== undefined) updateData.minWithdraw = String(updateData.minWithdraw);
+  if (updateData.usdtBuyRate !== undefined) updateData.usdtBuyRate = String(updateData.usdtBuyRate);
+  if (updateData.usdtSellRate !== undefined) updateData.usdtSellRate = String(updateData.usdtSellRate);
+  if (updateData.cleanFundRate !== undefined) updateData.cleanFundRate = String(updateData.cleanFundRate);
+  if (updateData.stockFundRate !== undefined) updateData.stockFundRate = String(updateData.stockFundRate);
+  if (updateData.ratFundRate !== undefined) updateData.ratFundRate = String(updateData.ratFundRate);
 
-    const mapped: any = {};
-    try {
-        if (updateData.upiId !== undefined) mapped.upiId = String(updateData.upiId);
-        if (updateData.qrCodeUrl !== undefined) mapped.qrCodeUrl = String(updateData.qrCodeUrl);
-        if (updateData.bankName !== undefined) mapped.bankName = String(updateData.bankName);
-        if (updateData.bankAccount !== undefined) mapped.bankAccount = String(updateData.bankAccount);
-        if (updateData.bankIfsc !== undefined) mapped.bankIfsc = String(updateData.bankIfsc);
-        if (updateData.bankHolder !== undefined) mapped.bankHolder = String(updateData.bankHolder);
-        if (updateData.depositEnabled !== undefined) mapped.depositEnabled = !!updateData.depositEnabled;
-        if (updateData.liveActivityEnabled !== undefined) mapped.liveActivityEnabled = !!updateData.liveActivityEnabled;
-        if (updateData.adminBanks !== undefined) {
-            mapped.adminBanks = typeof updateData.adminBanks === "string"
-                ? updateData.adminBanks
-                : JSON.stringify(updateData.adminBanks);
-        }
-        if (updateData.minDeposit !== undefined) mapped.minDeposit = String(updateData.minDeposit);
-        if (updateData.minWithdraw !== undefined) mapped.minWithdraw = String(updateData.minWithdraw);
-        if (updateData.telegramSupport !== undefined) mapped.telegramSupport = String(updateData.telegramSupport);
-        if (updateData.whatsappSupport !== undefined) mapped.whatsappSupport = String(updateData.whatsappSupport);
-        if (updateData.usdtBuyRate !== undefined) mapped.usdtBuyRate = String(updateData.usdtBuyRate);
-        if (updateData.usdtSellRate !== undefined) mapped.usdtSellRate = String(updateData.usdtSellRate);
-        if (updateData.cleanFundRate !== undefined) mapped.cleanFundRate = String(updateData.cleanFundRate);
-        if (updateData.stockFundRate !== undefined) mapped.stockFundRate = String(updateData.stockFundRate);
-        if (updateData.ratFundRate !== undefined) mapped.ratFundRate = String(updateData.ratFundRate);
-        if (updateData.usdtWalletAddress !== undefined) mapped.usdtWalletAddress = String(updateData.usdtWalletAddress);
-        if (updateData.lastDailyResetDate !== undefined && updateData.lastDailyResetDate !== null) {
-            mapped.lastDailyResetDate = String(updateData.lastDailyResetDate).trim();
-        }
-
-        if (Object.keys(mapped).length > 0) {
-            await db.insert(sqSiteSettings).values({ id: "admin", ...mapped }).onConflictDoUpdate({
-                target: sqSiteSettings.id,
-                set: mapped
-            });
-        }
-    } catch (sqErr: any) {
-        if (checkAndHealDatabase(sqErr)) {
-            try {
-                if (Object.keys(mapped).length > 0) {
-                    await db.insert(sqSiteSettings).values({ id: "admin", ...mapped }).onConflictDoUpdate({
-                        target: sqSiteSettings.id,
-                        set: mapped
-                    });
-                }
-            } catch (retryErr) {
-                console.error("[SQLITE DUAL-WRITE SITE SETTINGS RETRY ERROR]", retryErr);
-            }
-        } else {
-            console.error("[SQLITE DUAL-WRITE SITE SETTINGS ERROR]", sqErr);
-        }
-    }
-
-    const rtdbPayload = sanitizeForRtdb({ id: "admin", ...updateData });
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(update(ref(rtdb, "settings/admin"), rtdbPayload), "saveSiteSettings");
-        } catch (rtdbErr: any) {
-            warnRtdb("[RTDB WARNING] saveSiteSettings failed:", rtdbErr?.message || rtdbErr);
-        }
-    }
-
-    const latest = normalizeSiteSettings({ id: "admin", ...updateData });
-    if (latest) {
-        siteSettingsCache = { data: latest, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
-    }
-    return latest;
+  try {
+    await setDoc(doc(firestoreDb, "settings", "admin"), sanitizeForFirestore(updateData), {
+      merge: true,
+    });
+    const prev = getCached(siteSettingsCache) || {};
+    const normalized = normalizeSiteSettings({ ...prev, ...updateData });
+    siteSettingsCache = { data: normalized, expiresAt: Date.now() + CACHE_TTL_SETTINGS_MS };
+    return normalized;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, "settings/admin");
+  }
 }
 
 const IST_OFFSET_MS = 330 * 60 * 1000;
 
 export function getIstDateKey(nowMs: number = Date.now()): string {
-    const safeMs = Number.isFinite(nowMs) ? nowMs : Date.now();
-    try {
-        return new Intl.DateTimeFormat("en-CA", {
-            timeZone: "Asia/Kolkata",
-            year: "numeric",
-            month: "2-digit",
-            day: "2-digit",
-        }).format(new Date(safeMs));
-    } catch {
-        return new Date(safeMs + IST_OFFSET_MS).toISOString().slice(0, 10);
-    }
+  const safeMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(safeMs));
+  } catch {
+    return new Date(safeMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+  }
 }
 
 /**
  * Ensures live ticker volume (₹5,00,000 target), live ticker feed, and earned commission
- * reset automatically to 0 once per calendar day at 12:00 AM IST (Asia/Kolkata).
- * Safe on cold starts and concurrent calls; returns true when a reset ran.
+ * reset automatically to 0 once per calendar day at 12:00 AM IST (Asia/Kolkata) in Cloud Firestore.
  */
 export async function ensureDailyMidnightReset(overrideDateKey?: string): Promise<boolean> {
-    const todayKey =
-        overrideDateKey && /^\d{4}-\d{2}-\d{2}$/.test(overrideDateKey)
-            ? overrideDateKey
-            : getIstDateKey();
+  const todayKey =
+    overrideDateKey && /^\d{4}-\d{2}-\d{2}$/.test(overrideDateKey)
+      ? overrideDateKey
+      : getIstDateKey();
 
-    if (lastVerifiedDailyResetDate === todayKey) {
+  if (lastVerifiedDailyResetDate === todayKey) {
+    return false;
+  }
+  if (dailyResetInFlightPromise) {
+    return dailyResetInFlightPromise;
+  }
+
+  const runner = (async (): Promise<boolean> => {
+    try {
+      const settings = await getSiteSettings(false);
+      if (!settings) {
         return false;
-    }
-    if (dailyResetInFlightPromise) {
-        return dailyResetInFlightPromise;
-    }
+      }
 
-    const runner = (async (): Promise<boolean> => {
-        try {
-            await hydrateSQLiteFromBackupIfEmpty();
-            const settings = await getSiteSettings(false);
-            if (!settings) {
-                return false;
-            }
+      const storedDate =
+        typeof settings.lastDailyResetDate === "string"
+          ? settings.lastDailyResetDate.trim()
+          : "";
 
-            const storedDate =
-                typeof settings.lastDailyResetDate === "string"
-                    ? settings.lastDailyResetDate.trim()
-                    : "";
+      // First-time initialization: record today's IST date without wiping current balances mid-day
+      if (!storedDate || !/^\d{4}-\d{2}-\d{2}$/.test(storedDate)) {
+        await setDoc(
+          doc(firestoreDb, "settings", "admin"),
+          { lastDailyResetDate: todayKey },
+          { merge: true }
+        );
+        lastVerifiedDailyResetDate = todayKey;
+        return false;
+      }
 
-            // First-time initialization: record today's IST date without wiping current balances mid-day
-            if (!storedDate || !/^\d{4}-\d{2}-\d{2}$/.test(storedDate)) {
-                await db
-                    .update(sqSiteSettings)
-                    .set({ lastDailyResetDate: todayKey })
-                    .where(eq(sqSiteSettings.id, "admin"));
-                if (isRtdbCurrentlyAvailable() && rtdb) {
-                    try {
-                        await withRtdbTimeout(
-                            update(ref(rtdb, "settings/admin"), { lastDailyResetDate: todayKey }),
-                            "initDailyResetDate"
-                        );
-                    } catch (err: any) {
-                        warnRtdb("[RTDB WARNING] initDailyResetDate failed:", err?.message || err);
-                    }
-                }
-                siteSettingsCache = {
-                    data: { ...settings, lastDailyResetDate: todayKey },
-                    expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS,
-                };
-                lastVerifiedDailyResetDate = todayKey;
-                return false;
-            }
+      if (storedDate >= todayKey) {
+        lastVerifiedDailyResetDate = todayKey;
+        return false;
+      }
 
-            // Already reset for today (or clock slightly behind stored date)
-            if (storedDate >= todayKey) {
-                lastVerifiedDailyResetDate = todayKey;
-                return false;
-            }
+      // New IST day: reset only users with non-zero daily values directly in Firestore
+      const usersSnap = await getDocs(collection(firestoreDb, "users"));
+      const toReset = usersSnap.docs.filter((d) => {
+        const u = d.data() || {};
+        const vol = parseFloat(String(u.liveTickerVolume ?? u.live_ticker_volume ?? "0"));
+        const comm = parseFloat(String(u.earnedCommission ?? u.earned_commission ?? "0"));
+        const feed = parseJsonArray(u.liveTickerFeed ?? u.live_ticker_feed);
+        return (Number.isFinite(vol) && vol > 0) || (Number.isFinite(comm) && comm > 0) || feed.length > 0;
+      });
 
-            // New IST day: find only users with non-zero daily ticker/commission values
-            const nonZeroCondition = sql`CAST(${sqUsers.liveTickerVolume} AS REAL) > 0 OR CAST(${sqUsers.earnedCommission} AS REAL) > 0 OR (${sqUsers.liveTickerFeed} IS NOT NULL AND ${sqUsers.liveTickerFeed} != '[]' AND ${sqUsers.liveTickerFeed} != '')`;
-            const affectedRows = await db
-                .select({ id: sqUsers.id })
-                .from(sqUsers)
-                .where(nonZeroCondition);
-
-            const affectedIds = affectedRows
-                .map((r: any) => String(r?.id || "").trim())
-                .filter(Boolean);
-
-            if (affectedIds.length > 0) {
-                await db
-                    .update(sqUsers)
-                    .set({
-                        earnedCommission: "0.00",
-                        liveTickerVolume: "0.00",
-                        liveTickerFeed: [],
-                    })
-                    .where(nonZeroCondition);
-            }
-
-            await db
-                .update(sqSiteSettings)
-                .set({ lastDailyResetDate: todayKey })
-                .where(eq(sqSiteSettings.id, "admin"));
-
-            // Invalidate user & settings caches so no stale pre-midnight values are served
-            userByIdCache.clear();
-            usersListCache = null;
-            siteSettingsCache = null;
-            lastVerifiedDailyResetDate = todayKey;
-
-            // Dual-write only affected user nodes + reset marker to RTDB when online
-            if (isRtdbCurrentlyAvailable() && rtdb) {
-                const BATCH_SIZE = 100;
-                for (let i = 0; i < affectedIds.length; i += BATCH_SIZE) {
-                    const chunk = affectedIds.slice(i, i + BATCH_SIZE);
-                    const multiPatch: Record<string, any> = {};
-                    for (const uid of chunk) {
-                        multiPatch[`users/${uid}/earnedCommission`] = "0.00";
-                        multiPatch[`users/${uid}/liveTickerVolume`] = "0.00";
-                        multiPatch[`users/${uid}/liveTickerFeed`] = [];
-                    }
-                    try {
-                        await withRtdbTimeout(update(ref(rtdb), multiPatch), "dailyMidnightResetUsers");
-                    } catch (err: any) {
-                        warnRtdb("[RTDB WARNING] dailyMidnightResetUsers failed:", err?.message || err);
-                        break;
-                    }
-                }
-                if (isRtdbCurrentlyAvailable() && rtdb) {
-                    try {
-                        await withRtdbTimeout(
-                            update(ref(rtdb, "settings/admin"), { lastDailyResetDate: todayKey }),
-                            "dailyMidnightResetMarker"
-                        );
-                    } catch (err: any) {
-                        warnRtdb("[RTDB WARNING] dailyMidnightResetMarker failed:", err?.message || err);
-                    }
-                }
-            }
-
-            console.log(
-                `[DAILY RESET] Midnight IST (${todayKey}) reset completed for ${affectedIds.length} user(s) (previous: ${storedDate}).`
-            );
-            return true;
-        } catch (err: any) {
-            console.error("[DAILY RESET ERROR]", err?.message || err);
-            return false;
+      const BATCH_SIZE = 400;
+      for (let i = 0; i < toReset.length; i += BATCH_SIZE) {
+        const batch = writeBatch(firestoreDb);
+        for (const d of toReset.slice(i, i + BATCH_SIZE)) {
+          batch.update(d.ref, {
+            earnedCommission: "0.00",
+            liveTickerVolume: "0.00",
+            liveTickerFeed: [],
+          });
         }
-    })();
+        await batch.commit();
+      }
 
-    dailyResetInFlightPromise = runner;
-    try {
-        return await runner;
-    } finally {
-        if (dailyResetInFlightPromise === runner) {
-            dailyResetInFlightPromise = null;
-        }
-    }
-}
+      await setDoc(
+        doc(firestoreDb, "settings", "admin"),
+        { lastDailyResetDate: todayKey },
+        { merge: true }
+      );
+      siteSettingsCache = null;
+      usersListCache = null;
+      userByIdCache.clear();
 
-
-// --- 7. LOGIN HISTORY QUERIES (RTDB NODE: loginHistory/{id}, capped at latest 50) ---
-function flattenLoginHistoryVal(val: any, fallbackUserId?: string): any[] {
-    if (!val || typeof val !== "object") return [];
-    const results: any[] = [];
-    for (const [key, entry] of Object.entries(val)) {
-        if (!entry || typeof entry !== "object") continue;
-        const obj = entry as Record<string, any>;
-        if (obj.userId !== undefined || obj.timestamp !== undefined) {
-            results.push({
-                ...obj,
-                id: obj.id || key,
-                userId: obj.userId || fallbackUserId || ""
-            });
-        } else {
-            for (const [subKey, subVal] of Object.entries(obj)) {
-                if (!subVal || typeof subVal !== "object") continue;
-                const sub = subVal as Record<string, any>;
-                results.push({
-                    ...sub,
-                    id: sub.id || subKey,
-                    userId: sub.userId || key
-                });
-            }
-        }
-    }
-    return results;
-}
-
-export async function getLoginHistory(userId: string) {
-    try {
-        const itemsById = new Map<string, any>();
-
-        if (isRtdbCurrentlyAvailable() && rtdb && userId) {
-            try {
-                // Fetch ONLY this user's loginHistory node, capped at 25 latest records
-                const userSnap = await withRtdbTimeout(
-                    get(rtdbQuery(ref(rtdb, `loginHistory/${userId}`), limitToLast(25))),
-                    "getLoginHistory"
-                );
-                if (userSnap.exists()) {
-                    for (const item of flattenLoginHistoryVal(userSnap.val(), userId)) {
-                        itemsById.set(item.id, item);
-                    }
-                }
-            } catch (rtdbErr: any) {
-                warnRtdb(`[RTDB FALLBACK] getLoginHistory fallback to SQLite for ${userId}:`, rtdbErr?.message || rtdbErr);
-            }
-        }
-
-        const rows = await db
-            .select()
-            .from(sqLoginHistory)
-            .where(eq(sqLoginHistory.userId, userId))
-            .orderBy(desc(sqLoginHistory.timestamp))
-            .limit(25);
-        for (const row of rows) {
-            if (!itemsById.has(row.id)) {
-                itemsById.set(row.id, row);
-            }
-        }
-
-        return Array.from(itemsById.values())
-            .sort((a, b) => normalizeTimestampMs(b.timestamp) - normalizeTimestampMs(a.timestamp))
-            .slice(0, 25);
+      lastVerifiedDailyResetDate = todayKey;
+      console.log(
+        `[DAILY RESET] Midnight IST (${todayKey}) Firestore reset completed for ${toReset.length} user(s) (previous: ${storedDate}).`
+      );
+      return true;
     } catch (err: any) {
-        console.error("getLoginHistory failed:", err?.message || err);
-        return [];
+      console.error("[DAILY RESET ERROR]", err?.message || err);
+      return false;
     }
+  })();
+
+  dailyResetInFlightPromise = runner;
+  try {
+    return await runner;
+  } finally {
+    if (dailyResetInFlightPromise === runner) {
+      dailyResetInFlightPromise = null;
+    }
+  }
+}
+
+// --- 7. LOGIN HISTORY QUERIES (COLLECTION: loginHistory) ---
+export async function getLoginHistory(userId: string): Promise<any[]> {
+  if (!userId) return [];
+  try {
+    const snap = await getDocs(
+      query(collection(firestoreDb, "loginHistory"), where("userId", "==", userId), limit(25))
+    );
+    return snap.docs
+      .map((d) => {
+        const raw = d.data() || {};
+        return {
+          ...raw,
+          id: raw.id || d.id,
+          timestamp: normalizeDateValue(raw.timestamp) || new Date(),
+        };
+      })
+      .sort((a, b) => normalizeTimestampMs(b.timestamp) - normalizeTimestampMs(a.timestamp))
+      .slice(0, 25);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "loginHistory");
+  }
 }
 
 export async function addLoginHistory(entry: any) {
-    const id = entry.id || "lh-" + Date.now() + "-" + Math.random().toString(36).substring(2, 5);
-    const timestamp = normalizeDateValue(entry.timestamp) || new Date();
-    const entryData = {
-        ...entry,
-        id,
-        ip: entry.ip || "",
-        device: entry.device || "",
-        timestamp
-    };
+  const id = entry.id || "log-" + Date.now() + "-" + Math.random().toString(36).substring(2, 5);
+  const data = {
+    ...entry,
+    id,
+    timestamp: normalizeDateValue(entry.timestamp) || new Date(),
+  };
 
-    try {
-        await db.insert(sqLoginHistory).values({
-            id,
-            userId: entryData.userId,
-            ip: entryData.ip,
-            device: entryData.device,
-            timestamp
-        }).onConflictDoUpdate({
-            target: sqLoginHistory.id,
-            set: {
-                ip: entryData.ip,
-                device: entryData.device,
-                timestamp
-            }
-        });
-    } catch (sqErr: any) {
-        if (sqErr?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
-            console.error("[SQLITE ADD LOGIN HISTORY ERROR]", sqErr);
-        }
-    }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            const targetPath = entryData.userId ? `loginHistory/${entryData.userId}/${id}` : `loginHistory/${id}`;
-            await withRtdbTimeout(
-                set(
-                    ref(rtdb, targetPath),
-                    sanitizeForRtdb({
-                        ...entryData,
-                        timestamp: timestamp.toISOString()
-                    })
-                ),
-                "addLoginHistory"
-            );
-        } catch (rtdbErr: any) {
-            warnRtdb("[RTDB] addLoginHistory failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
-        }
-    }
-
-    return entryData;
+  try {
+    await setDoc(doc(firestoreDb, "loginHistory", id), sanitizeForFirestore(data));
+    return data;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `loginHistory/${id}`);
+  }
 }
 
+// --- 8. USER ACTIVITY LOGS (COLLECTION: userActivity) ---
 export async function appendLocalUserActivity(
-    userId: string,
-    entry: { action: string; timestamp: string; ip?: string; device?: string }
+  userId: string,
+  entry: { action: string; timestamp?: string; ip?: string; device?: string }
 ) {
-    try {
-        const user = (await getUserById(userId)) || (await readSQLiteUserById(userId));
-        if (!user) return;
-
-        let historyArr: any[] = [];
-        if (typeof user.loginHistory === "string") {
-            try { historyArr = JSON.parse(user.loginHistory); } catch { historyArr = []; }
-        } else if (Array.isArray(user.loginHistory)) {
-            historyArr = [...user.loginHistory];
-        }
-        historyArr.push(entry);
-        if (historyArr.length > 50) {
-            historyArr = historyArr.slice(-50);
-        }
-
-        const now = new Date();
-        await db.update(sqUsers)
-            .set({
-                loginHistory: JSON.stringify(historyArr) as any,
-                lastActive: now
-            })
-            .where(eq(sqUsers.id, userId));
-
-        patchUserInCaches(userId, { loginHistory: historyArr, lastActive: now });
-    } catch (err: any) {
-        console.error("[SQLITE APPEND USER ACTIVITY ERROR]", err?.message || err);
-    }
+  if (!userId) return;
+  try {
+    const user = await getUserById(userId);
+    if (!user) return;
+    const history = Array.isArray(user.loginHistory) ? [...user.loginHistory] : [];
+    history.push({
+      action: entry.action,
+      timestamp: entry.timestamp || new Date().toISOString(),
+      ip: entry.ip || "",
+      device: entry.device || "",
+    });
+    const trimmed = history.slice(-25);
+    await setDoc(
+      doc(firestoreDb, "users", userId),
+      sanitizeForFirestore({
+        lastActive: new Date(),
+        loginHistory: trimmed,
+      }),
+      { merge: true }
+    );
+  } catch (err: any) {
+    console.warn("[FIRESTORE ACTIVITY APPEND WARNING]", err?.message || err);
+  }
 }
 
-
-// --- 8. USER ACTIVITY LOGS (RTDB NODE: userActivityLogs/{id}) ---
 export async function addUserActivityLog(log: {
-    id: string;
-    userId: string;
-    activityType: string;
-    activityDescription: string;
-    createdAt?: Date;
-    metadata?: any;
+  id?: string;
+  userId: string;
+  activityType: string;
+  activityDescription: string;
+  metadata?: any;
 }) {
-    const id = log.id || "act-" + Date.now();
-    const createdAt = normalizeDateValue(log.createdAt) || new Date();
-    const metadataStr = log.metadata ? (typeof log.metadata === "string" ? log.metadata : JSON.stringify(log.metadata)) : null;
+  const id = log.id || "act-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
+  const data = {
+    id,
+    userId: log.userId,
+    activityType: log.activityType,
+    activityDescription: log.activityDescription,
+    metadata: log.metadata || {},
+    createdAt: new Date(),
+  };
 
-    const logData = {
-        id,
-        userId: log.userId,
-        activityType: log.activityType,
-        activityDescription: log.activityDescription,
-        createdAt,
-        metadata: metadataStr
-    };
-
-    try {
-        await db.insert(sqUserActivityLogs).values({
-            id,
-            userId: logData.userId,
-            activityType: logData.activityType,
-            activityDescription: logData.activityDescription,
-            createdAt,
-            metadata: metadataStr
-        }).onConflictDoUpdate({
-            target: sqUserActivityLogs.id,
-            set: {
-                activityType: logData.activityType,
-                activityDescription: logData.activityDescription,
-                metadata: metadataStr
-            }
-        });
-    } catch (sqErr: any) {
-        if (sqErr?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") {
-            console.error("[SQLITE ADD ACTIVITY LOG ERROR]", sqErr);
-        }
-    }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(
-                set(
-                    ref(rtdb, `userActivityLogs/${id}`),
-                    sanitizeForRtdb({
-                        ...logData,
-                        createdAt: createdAt.toISOString()
-                    })
-                ),
-                "addUserActivityLog"
-            );
-        } catch (rtdbErr: any) {
-            warnRtdb("[RTDB] addUserActivityLog failed, saved to SQLite:", rtdbErr?.message || rtdbErr);
-        }
-    }
-
-    return logData;
+  try {
+    await setDoc(doc(firestoreDb, "userActivity", id), sanitizeForFirestore(data));
+    return data;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `userActivity/${id}`);
+  }
 }
 
 export async function getUserActivityLogs(options: {
-    page?: number;
-    limit?: number;
-    userId?: string;
-    search?: string;
-    type?: string;
-    startDate?: string;
-    endDate?: string;
+  page?: number;
+  limit?: number;
+  userId?: string;
+  search?: string;
+  type?: string;
+  startDate?: string;
+  endDate?: string;
 }) {
-    try {
-        const page = options.page || 1;
-        const limitVal = Math.min(options.limit || 25, 25);
-        const offset = (page - 1) * limitVal;
+  try {
+    const page = options.page || 1;
+    const limitVal = Math.min(options.limit || 25, 25);
+    const offset = (page - 1) * limitVal;
 
-        const userMap = new Map<string, any>();
-        if (options.userId) {
-            const singleUser = await getUserById(options.userId);
-            if (singleUser) userMap.set(singleUser.id, singleUser);
-        } else if (usersListCache && Date.now() < usersListCache.expiresAt) {
-            for (const u of usersListCache.data) userMap.set(u.id, u);
-        } else {
-            const localUsers = await readAllSQLiteUsers();
-            for (const u of localUsers) userMap.set(u.id, u);
-        }
+    const actSnap = await getDocs(
+      options.userId
+        ? query(collection(firestoreDb, "userActivity"), where("userId", "==", options.userId), limit(50))
+        : query(collection(firestoreDb, "userActivity"), limit(50))
+    );
 
-        const logsById = new Map<string, any>();
+    let logs: any[] = actSnap.docs.map((d) => {
+      const raw = d.data() || {};
+      return {
+        ...raw,
+        id: raw.id || d.id,
+        createdAt: normalizeDateValue(raw.createdAt ?? raw.timestamp) || new Date(),
+      };
+    });
 
-        if (isRtdbCurrentlyAvailable() && rtdb) {
-            try {
-                const [logsSnap, legacySnap] = await withRtdbTimeout(
-                    Promise.all([
-                        get(rtdbQuery(ref(rtdb, "userActivityLogs"), limitToLast(25))),
-                        get(rtdbQuery(ref(rtdb, "userActivity"), limitToLast(25)))
-                    ]),
-                    "getUserActivityLogs"
-                );
-                if (logsSnap.exists()) {
-                    for (const item of rtdbValToArray(logsSnap.val())) {
-                        const normalized = {
-                            ...item,
-                            createdAt: normalizeDateValue(item.createdAt) || item.createdAt
-                        };
-                        delete normalized._rtdbKey;
-                        logsById.set(normalized.id, normalized);
-                    }
-                }
-                if (legacySnap.exists()) {
-                    for (const item of rtdbValToArray(legacySnap.val())) {
-                        const normalized = {
-                            ...item,
-                            createdAt: normalizeDateValue(item.createdAt) || item.createdAt
-                        };
-                        delete normalized._rtdbKey;
-                        if (!logsById.has(normalized.id)) {
-                            logsById.set(normalized.id, normalized);
-                        }
-                    }
-                }
-            } catch (rtdbErr: any) {
-                warnRtdb("[RTDB FALLBACK] getUserActivityLogs fallback to SQLite:", rtdbErr?.message || rtdbErr);
-            }
-        }
+    logs.sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
 
-        if (
-            logsById.size === 0 ||
-            options.search ||
-            options.userId ||
-            (options.type && options.type !== "all") ||
-            options.startDate ||
-            options.endDate ||
-            page > 1
-        ) {
-            try {
-                const sqRows = await db.select().from(sqUserActivityLogs).orderBy(desc(sqUserActivityLogs.createdAt));
-                for (const row of sqRows) {
-                    if (!logsById.has(row.id)) {
-                        logsById.set(row.id, row);
-                    }
-                }
-            } catch (sqErr) {
-                console.error("[SQLITE GET ACTIVITY LOGS ERROR]", sqErr);
-            }
-        }
-
-        let logs = Array.from(logsById.values());
-
-        logs.sort((a, b) => normalizeTimestampMs(b.createdAt) - normalizeTimestampMs(a.createdAt));
-
-        if (options.userId) {
-            logs = logs.filter(log => log.userId === options.userId);
-        }
-        if (options.type && options.type !== "all") {
-            logs = logs.filter(log => log.activityType === options.type);
-        }
-        if (options.startDate) {
-            const start = new Date(options.startDate).getTime();
-            logs = logs.filter(log => log.createdAt && normalizeTimestampMs(log.createdAt) >= start);
-        }
-        if (options.endDate) {
-            const end = new Date(options.endDate);
-            end.setDate(end.getDate() + 1);
-            const endTime = end.getTime();
-            logs = logs.filter(log => log.createdAt && normalizeTimestampMs(log.createdAt) < endTime);
-        }
-
-        let joinedLogs = logs.map(log => {
-            const u = userMap.get(log.userId);
-            return {
-                ...log,
-                username: u ? u.username : "Unknown",
-                email: u ? u.email : "",
-                lastActive: u ? u.lastActive : null
-            };
-        });
-
-        if (options.search) {
-            const queryStr = options.search.trim().toLowerCase();
-            joinedLogs = joinedLogs.filter(log =>
-                (log.username && log.username.toLowerCase().includes(queryStr)) ||
-                (log.email && log.email.toLowerCase().includes(queryStr)) ||
-                (log.activityDescription && log.activityDescription.toLowerCase().includes(queryStr))
-            );
-        }
-
-        const total = joinedLogs.length;
-        const paginatedLogs = joinedLogs.slice(offset, offset + limitVal);
-
-        return {
-            logs: paginatedLogs,
-            total,
-            page,
-            limit: limitVal,
-            totalPages: Math.ceil(total / limitVal)
-        };
-    } catch (err: any) {
-        console.error("getUserActivityLogs failed:", err?.message || err);
-        return {
-            logs: [],
-            total: 0,
-            page: options.page || 1,
-            limit: options.limit || 50,
-            totalPages: 0
-        };
+    if (options.type && options.type !== "all") {
+      logs = logs.filter((log) => log.activityType === options.type);
     }
+    if (options.startDate) {
+      const start = new Date(options.startDate).getTime();
+      logs = logs.filter((log) => normalizeTimestampMs(log.createdAt) >= start);
+    }
+    if (options.endDate) {
+      const end = new Date(options.endDate);
+      end.setDate(end.getDate() + 1);
+      const endTime = end.getTime();
+      logs = logs.filter((log) => normalizeTimestampMs(log.createdAt) < endTime);
+    }
+
+    // Resolve ONLY the unique userIds referenced by these logs (max 25–50 cached getDoc calls, never lists users)
+    const uniqueUserIds = Array.from(new Set(logs.map((log) => log.userId).filter(Boolean))).slice(0, 50);
+    const resolvedUsers = await Promise.all(uniqueUserIds.map((uid) => getUserById(uid).catch(() => null)));
+    const userMap = new Map<string, any>();
+    for (const u of resolvedUsers) {
+      if (u?.id) userMap.set(u.id, u);
+    }
+
+    let joinedLogs = logs.map((log) => {
+      const u = userMap.get(log.userId);
+      return {
+        ...log,
+        username: u ? u.username : "Unknown",
+        email: u ? u.email : "",
+        lastActive: u ? u.lastActive : null,
+      };
+    });
+
+    if (options.search) {
+      const queryStr = options.search.trim().toLowerCase();
+      joinedLogs = joinedLogs.filter(
+        (log) =>
+          (log.username && String(log.username).toLowerCase().includes(queryStr)) ||
+          (log.email && String(log.email).toLowerCase().includes(queryStr)) ||
+          (log.activityDescription && String(log.activityDescription).toLowerCase().includes(queryStr))
+      );
+    }
+
+    const total = joinedLogs.length;
+    return {
+      logs: joinedLogs.slice(offset, offset + limitVal),
+      total,
+      page,
+      limit: limitVal,
+      totalPages: Math.ceil(total / limitVal),
+    };
+  } catch (err: any) {
+    console.error("getUserActivityLogs failed:", err?.message || err);
+    return {
+      logs: [],
+      total: 0,
+      page: options.page || 1,
+      limit: options.limit || 25,
+      totalPages: 0,
+    };
+  }
 }
 
-
-// --- REALTIME PRESENCE HELPERS (RTDB NODE: presence/{userId} + SQLITE CACHE) ---
+// --- 9. PRESENCE HELPERS (stored directly on users/{userId}) ---
 export async function updateUserPresence(userId: string, isOnline: boolean) {
-    if (!userId) return;
+  if (!userId) return;
+  try {
     const now = new Date();
-    const nowIso = now.toISOString();
-
-    try {
-        await db.update(sqUsers)
-            .set({ isOnline: !!isOnline, lastActive: now })
-            .where(eq(sqUsers.id, userId));
-        patchUserInCaches(userId, { isOnline: !!isOnline, lastActive: now });
-    } catch (sqErr: any) {
-        console.warn("[SQLITE PRESENCE WARNING]", sqErr?.message || sqErr);
+    await setDoc(
+      doc(firestoreDb, "users", userId),
+      {
+        isOnline: Boolean(isOnline),
+        lastActive: now,
+      },
+      { merge: true }
+    );
+    const cached = getCached(userByIdCache.get(userId));
+    if (cached) {
+      patchCachedUser(userId, { ...cached, isOnline: Boolean(isOnline), lastActive: now });
     }
-
-    if (isRtdbCurrentlyAvailable() && rtdb) {
-        try {
-            await withRtdbTimeout(
-                set(ref(rtdb, `presence/${userId}`), {
-                    isOnline: !!isOnline,
-                    lastActive: nowIso,
-                    updatedAt: nowIso
-                }),
-                "updateUserPresence"
-            );
-        } catch (rtdbErr: any) {
-            warnRtdb("[RTDB PRESENCE WARNING]", rtdbErr?.message || rtdbErr);
-        }
-    }
+  } catch (err: any) {
+    console.warn("[FIRESTORE PRESENCE WARNING]", err?.message || err);
+  }
 }
 
-export async function getAllPresenceMap(forceRefresh = false): Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> {
-    if (!isRtdbCurrentlyAvailable() || !rtdb) return {};
-    if (!forceRefresh && presenceMapCache && Date.now() < presenceMapCache.expiresAt) {
-        return presenceMapCache.data;
-    }
-    if (!forceRefresh && presenceInFlightPromise) {
-        return presenceInFlightPromise;
-    }
-
-    const runner = (async () => {
-        try {
-            const snapshot = await withRtdbTimeout(get(ref(rtdb!, "presence")), "getAllPresenceMap");
-            const val = snapshot.exists() ? snapshot.val() : {};
-            const clean = val && typeof val === "object" ? val : {};
-            presenceMapCache = { data: clean, expiresAt: Date.now() + PRESENCE_CACHE_TTL_MS };
-            return clean;
-        } catch {
-            return {};
-        }
-    })();
-
-    presenceInFlightPromise = runner;
-    try {
-        return await runner;
-    } finally {
-        if (presenceInFlightPromise === runner) {
-            presenceInFlightPromise = null;
-        }
-    }
+export async function getAllPresenceMap(
+  _forceRefresh = false
+): Promise<Record<string, { isOnline?: boolean; lastActive?: string }>> {
+  return {};
 }

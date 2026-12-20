@@ -2,277 +2,127 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "firebase/auth";
 import {
-  getDatabase,
-  Database,
-  ref,
-  push,
-  set,
-  update,
-  remove,
-  get,
-  onValue,
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  getDocFromServer,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
   query,
-  limitToLast,
-  orderByChild,
-  equalTo,
-  onDisconnect,
+  where,
+  orderBy,
+  limit,
   serverTimestamp,
-  goOffline,
-  goOnline,
-} from "firebase/database";
-
+  writeBatch,
+  type QuerySnapshot,
+  type DocumentData,
+} from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 
-const DEFAULT_RTDB_URL =
-  "https://ai-studio-applet-webapp-e803a-default-rtdb.asia-southeast1.firebasedatabase.app";
-
-function resolveDatabaseURL(rawUrl: string | undefined): string {
-  const trimmed = (rawUrl || "").trim();
-  if (!trimmed) {
-    return DEFAULT_RTDB_URL;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    const hostParts = parsed.hostname.split(".");
-    if (parsed.hostname === "firebasedatabase.app") {
-      return DEFAULT_RTDB_URL;
-    }
-    if (parsed.hostname === "localhost" || hostParts.length >= 3) {
-      return trimmed;
-    }
-    return DEFAULT_RTDB_URL;
-  } catch {
-    return DEFAULT_RTDB_URL;
-  }
-}
-
-const rawDatabaseURL =
-  (import.meta as any).env?.VITE_FIREBASE_DATABASE_URL ||
-  (firebaseConfig as Record<string, any>).databaseURL ||
-  DEFAULT_RTDB_URL;
-
-const databaseURL = resolveDatabaseURL(rawDatabaseURL);
-
-const configWithRtdb = {
-  ...firebaseConfig,
-  databaseURL,
-};
-
-export const app = getApps().length === 0 ? initializeApp(configWithRtdb) : getApp();
+export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
-let rtdbInstance: Database | null = null;
-try {
-  rtdbInstance = getDatabase(app, databaseURL);
-  if (typeof window !== "undefined") {
-    // Keep the browser SDK offline until the backend /api/health probe confirms RTDB is active
-    // so a deactivated instance does not emit repeated WebSocket errors or console warnings.
-    goOffline(rtdbInstance);
-  }
-} catch (err) {
-  console.warn("[RTDB] Failed to initialize Firebase Realtime Database:", err);
+export enum OperationType {
+  CREATE = "create",
+  UPDATE = "update",
+  DELETE = "delete",
+  LIST = "list",
+  GET = "get",
+  WRITE = "write",
 }
 
-export function snapshotValToArray<T = Record<string, any>>(snapshot: any): Array<T & { id: string }> {
-  if (!snapshot || typeof snapshot.exists !== "function" || !snapshot.exists()) {
-    return [];
-  }
-  const val = snapshot.val();
-  if (!val || typeof val !== "object") {
-    return [];
-  }
-  return Object.entries(val)
-    .filter(([, entry]) => entry && typeof entry === "object")
-    .map(([key, entry]) => ({
-      ...(entry as T),
-      id: (entry as any).id || key,
-    }));
-}
-
-let rtdbClientCooldownUntil = 0;
-let rtdbClientVerifiedAvailable = false;
-let rtdbSyncInFlight: Promise<boolean> | null = null;
-let rtdbRetryTimer: ReturnType<typeof setTimeout> | null = null;
-const rtdbAvailabilityListeners = new Set<(available: boolean) => void>();
-
-function notifyRtdbAvailability(available: boolean): void {
-  for (const listener of rtdbAvailabilityListeners) {
-    try {
-      listener(available);
-    } catch {
-      // Ignore subscriber errors
-    }
-  }
-}
-
-export function isRtdbClientReady(): boolean {
-  return Boolean(rtdbInstance) && rtdbClientVerifiedAvailable && Date.now() >= rtdbClientCooldownUntil;
-}
-
-export function markRtdbClientUnavailable(cooldownMs = 120_000): void {
-  const wasAvailable = rtdbClientVerifiedAvailable;
-  rtdbClientVerifiedAvailable = false;
-  rtdbClientCooldownUntil = Date.now() + cooldownMs;
-  if (rtdbInstance) {
-    try {
-      goOffline(rtdbInstance);
-    } catch {
-      // Ignore goOffline errors
-    }
-  }
-  if (wasAvailable) {
-    notifyRtdbAvailability(false);
-  }
-}
-
-export function markRtdbClientAvailable(): void {
-  const wasAvailable = rtdbClientVerifiedAvailable;
-  rtdbClientVerifiedAvailable = true;
-  rtdbClientCooldownUntil = 0;
-  if (rtdbInstance && (typeof document === "undefined" || document.visibilityState === "visible")) {
-    try {
-      goOnline(rtdbInstance);
-    } catch {
-      // Ignore goOnline errors
-    }
-  }
-  if (!wasAvailable) {
-    notifyRtdbAvailability(true);
-  }
-}
-
-export async function syncRtdbClientAvailability(force = false): Promise<boolean> {
-  if (!rtdbInstance || typeof window === "undefined" || typeof fetch !== "function") {
-    return false;
-  }
-  if (!force && Date.now() < rtdbClientCooldownUntil) {
-    return rtdbClientVerifiedAvailable;
-  }
-  if (rtdbSyncInFlight) {
-    return rtdbSyncInFlight;
-  }
-
-  rtdbSyncInFlight = (async () => {
-    try {
-      const response = await fetch("/api/health", { cache: "no-store" });
-      if (!response.ok) {
-        markRtdbClientUnavailable(60_000);
-        return false;
-      }
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) {
-        markRtdbClientUnavailable(60_000);
-        return false;
-      }
-      const data = await response.json();
-      const status = data?.rtdbStatus;
-      if (status && status.available === true) {
-        markRtdbClientAvailable();
-        return true;
-      }
-      const reason = String(status?.reason || "").toLowerCase();
-      if (reason.includes("checking")) {
-        // Server's initial startup probe is still running; re-check briefly once
-        rtdbClientCooldownUntil = Date.now() + 1500;
-        if (!rtdbRetryTimer) {
-          rtdbRetryTimer = setTimeout(() => {
-            rtdbRetryTimer = null;
-            syncRtdbClientAvailability(true).catch(() => {});
-          }, 1600);
-        }
-        return false;
-      }
-      markRtdbClientUnavailable(reason.includes("deactivated") ? 120_000 : 60_000);
-      return false;
-    } catch {
-      markRtdbClientUnavailable(60_000);
-      return false;
-    } finally {
-      rtdbSyncInFlight = null;
-    }
-  })();
-
-  return rtdbSyncInFlight;
-}
-
-export function onRtdbClientAvailabilityChange(listener: (available: boolean) => void): () => void {
-  rtdbAvailabilityListeners.add(listener);
-  listener(isRtdbClientReady());
-  if (rtdbInstance && typeof window !== "undefined" && !rtdbClientVerifiedAvailable && Date.now() >= rtdbClientCooldownUntil) {
-    syncRtdbClientAvailability(false).catch(() => {});
-  }
-  return () => {
-    rtdbAvailabilityListeners.delete(listener);
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: Array<{
+      providerId?: string | null;
+      email?: string | null;
+    }>;
   };
 }
 
-// Keep active RTDB connections low when browser tab is backgrounded, and never reconnect while offline/deactivated
-if (typeof window !== "undefined" && typeof document !== "undefined" && rtdbInstance) {
-  const activeDb = rtdbInstance;
-  syncRtdbClientAvailability(false).catch(() => {});
-  document.addEventListener("visibilitychange", () => {
-    try {
-      if (document.visibilityState === "hidden") {
-        goOffline(activeDb);
-      } else if (document.visibilityState === "visible") {
-        if (isRtdbClientReady()) {
-          goOnline(activeDb);
-        } else if (Date.now() >= rtdbClientCooldownUntil) {
-          syncRtdbClientAvailability(false).catch(() => {});
-        }
-      }
-    } catch {
-      // Ignore RTDB visibility connection toggle errors
-    }
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error("Firestore Error:", JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export function snapshotDocsToArray<T = Record<string, any>>(
+  snapshot: QuerySnapshot<DocumentData>
+): Array<T & { id: string }> {
+  return snapshot.docs.map((snapDoc) => {
+    const data = snapDoc.data() || {};
+    return {
+      ...(data as T),
+      id: (data as any).id || snapDoc.id,
+    };
   });
 }
 
-export async function withRtdbClientTimeout<T>(
-  operation: () => Promise<T>,
-  timeoutMs = 2000
-): Promise<T> {
-  if (!isRtdbClientReady()) {
-    throw new Error("RTDB temporarily unavailable");
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
+// Validate live Cloud Firestore connectivity on browser boot
+async function testConnection() {
+  if (typeof window === "undefined") return;
   try {
-    const opPromise = operation();
-    opPromise.catch(() => {});
-    const result = await Promise.race([
-      opPromise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("RTDB request timed out")), timeoutMs);
-      }),
-    ]);
-    markRtdbClientAvailable();
-    return result;
-  } catch (err) {
-    markRtdbClientUnavailable();
-    throw err;
-  } finally {
-    if (timer) clearTimeout(timer);
+    await getDocFromServer(doc(db, "test", "connection"));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("the client is offline")) {
+      console.error("Please check your Firebase configuration.");
+    }
   }
 }
 
-export const db = rtdbInstance;
-export const rtdb = rtdbInstance;
+void testConnection();
+
 export {
-  ref,
-  push,
-  set,
-  update,
-  remove,
-  get,
-  onValue,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  getDocFromServer,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
   query,
-  limitToLast,
-  orderByChild,
-  equalTo,
-  onDisconnect,
+  where,
+  orderBy,
+  limit,
   serverTimestamp,
-  goOffline,
-  goOnline,
+  writeBatch,
 };
 
 export const loginWithGoogle = () => signInWithPopup(auth, googleProvider);

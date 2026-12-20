@@ -1,13 +1,11 @@
 import { apiFetch } from "./lib/api";
 import {
-  rtdb,
-  ref,
-  set,
-  onDisconnect,
-  onValue,
-  isRtdbClientReady,
-  onRtdbClientAvailabilityChange,
-  markRtdbClientUnavailable,
+  db,
+  doc,
+  onSnapshot,
+  updateDoc,
+  OperationType,
+  handleFirestoreError,
 } from "./lib/firebase";
 import {
   DEFAULT_MIN_DEPOSIT,
@@ -316,32 +314,22 @@ export default function App() {
     }
   };
 
-  const [rtdbAvailable, setRtdbAvailable] = useState<boolean>(() => isRtdbClientReady());
-  const rtdbSettingsSyncedRef = useRef(false);
+  const firestoreSettingsSyncedRef = useRef(false);
   const lastSeenIstDateRef = useRef<string>(getIstDateKey());
   const refreshLiveActivityRef = useRef(refreshLiveActivity);
   refreshLiveActivityRef.current = refreshLiveActivity;
   const prevLiveEnabledRef = useRef<boolean | null>(null);
   const prevMinDepositRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    return onRtdbClientAvailabilityChange((available) => {
-      setRtdbAvailable(available);
-      if (!available) {
-        rtdbSettingsSyncedRef.current = false;
-      }
-    });
-  }, []);
-
   const fetchGlobalSettings = async (forceRefresh = false) => {
-    if (!forceRefresh && rtdbSettingsSyncedRef.current) return;
+    if (!forceRefresh && firestoreSettingsSyncedRef.current) return;
     try {
       const response = await apiFetch(forceRefresh ? "/api/settings?refresh=true" : "/api/settings");
       if (!response.ok) return;
       const contentType = response.headers.get("content-type");
       if (!contentType || !contentType.includes("application/json")) return;
       const data = await response.json();
-      if (!forceRefresh && rtdbSettingsSyncedRef.current) return;
+      if (!forceRefresh && firestoreSettingsSyncedRef.current) return;
       if (data && typeof data === "object") {
         setSettings(prev => ({ ...prev, ...normalizeSettingsPatch(data, prev, true) }));
       }
@@ -352,8 +340,7 @@ export default function App() {
 
   const handleRefreshData = async (forceRefresh = true) => {
     if (token) {
-      // Refresh stats first (hits single-user RTDB node when forceRefresh=true and warms server cache),
-      // then load profile/notifications/banks in parallel without redundant RTDB user reads
+      // Refresh stats first, then load profile/notifications/banks in parallel
       await fetchStats(token, forceRefresh);
       await Promise.all([
         fetchProfile(token, false),
@@ -376,20 +363,19 @@ export default function App() {
     }
   }, [token]);
 
-  // Real-time listener on the single settings/admin node (~1 KB) — attached only when RTDB is confirmed active
+  // Real-time Cloud Firestore listener on settings/admin
   useEffect(() => {
-    if (!rtdb || !rtdbAvailable) return;
-    const settingsRef = ref(rtdb, "settings/admin");
-    const unsubscribe = onValue(
+    const settingsRef = doc(db, "settings", "admin");
+    const unsubscribe = onSnapshot(
       settingsRef,
       (snapshot) => {
-        rtdbSettingsSyncedRef.current = true;
+        firestoreSettingsSyncedRef.current = true;
         if (!snapshot.exists()) {
           setSettings(prev => ({ ...prev, minDeposit: DEFAULT_MIN_DEPOSIT }));
           prevMinDepositRef.current = DEFAULT_MIN_DEPOSIT;
           return;
         }
-        const raw = snapshot.val();
+        const raw = snapshot.data();
         setSettings(prev => ({ ...prev, ...normalizeSettingsPatch(raw, prev, true) }));
 
         const computedMin = resolveMinDeposit(raw, DEFAULT_MIN_DEPOSIT);
@@ -411,31 +397,72 @@ export default function App() {
       },
       (err) => {
         const msg = String(err?.message || err || "").toLowerCase();
-        if (msg.includes("deactivated") || msg.includes("disabled") || msg.includes("offline")) {
-          markRtdbClientUnavailable(120_000);
+        if (msg.includes("quota") || msg.includes("resource-exhausted")) {
+          console.warn("Firestore quota reached for settings listener; using cached state.");
+          return;
         }
+        console.error("Firestore settings listener error:", err);
       }
     );
     return () => unsubscribe();
-  }, [rtdbAvailable]);
+  }, []);
 
-  // Real-time listener on this user's single boolean liveTickerEnabled flag (~5 bytes) — attached only when RTDB is confirmed active
+  // Real-time Cloud Firestore listener on the signed-in user document
   useEffect(() => {
     const userId = user?.id;
-    if (!rtdb || !rtdbAvailable || !userId) return;
-    const flagRef = ref(rtdb, `users/${userId}/liveTickerEnabled`);
+    if (!userId) return;
+    const userRef = doc(db, "users", userId);
     let prevEnabled: boolean | null = null;
-    const unsubscribe = onValue(
-      flagRef,
+    const unsubscribe = onSnapshot(
+      userRef,
       (snapshot) => {
         if (!snapshot.exists()) return;
-        const nextEnabled = parseSettingBoolean(snapshot.val(), false);
+        const raw = snapshot.data() || {};
+        const nextEnabled = parseSettingBoolean(raw.liveTickerEnabled, false);
         const didChange = prevEnabled !== null && prevEnabled !== nextEnabled;
         prevEnabled = nextEnabled;
         setUser((prev) => {
           if (!prev || prev.id !== userId) return prev;
-          if (Boolean(prev.liveTickerEnabled) === nextEnabled) return prev;
-          return { ...prev, liveTickerEnabled: nextEnabled };
+          const nextBalance =
+            raw.walletBalance !== undefined ? safeNumber(raw.walletBalance, prev.walletBalance) : prev.walletBalance;
+          const nextKyc = raw.kycStatus !== undefined ? safeString(raw.kycStatus, prev.kycStatus) : prev.kycStatus;
+          const nextRole =
+            raw.role === "admin" || raw.role === "user" ? raw.role : prev.role;
+          const nextEarned =
+            raw.earnedCommission !== undefined
+              ? safeNumber(raw.earnedCommission, prev.earnedCommission ?? 0)
+              : prev.earnedCommission;
+          const nextReferralIncome =
+            raw.referralIncome !== undefined
+              ? safeNumber(raw.referralIncome, prev.referralIncome)
+              : prev.referralIncome;
+          const nextVolume =
+            raw.liveTickerVolume !== undefined
+              ? safeNumber(raw.liveTickerVolume, prev.liveTickerVolume ?? 0)
+              : prev.liveTickerVolume;
+
+          if (
+            Boolean(prev.liveTickerEnabled) === nextEnabled &&
+            prev.walletBalance === nextBalance &&
+            prev.kycStatus === nextKyc &&
+            prev.role === nextRole &&
+            prev.earnedCommission === nextEarned &&
+            prev.referralIncome === nextReferralIncome &&
+            prev.liveTickerVolume === nextVolume
+          ) {
+            return prev;
+          }
+
+          return {
+            ...prev,
+            liveTickerEnabled: nextEnabled,
+            walletBalance: nextBalance,
+            kycStatus: nextKyc as typeof prev.kycStatus,
+            role: nextRole,
+            earnedCommission: nextEarned,
+            referralIncome: nextReferralIncome,
+            liveTickerVolume: nextVolume,
+          };
         });
         if (didChange) {
           refreshLiveActivityRef.current(true);
@@ -443,46 +470,43 @@ export default function App() {
       },
       (err) => {
         const msg = String(err?.message || err || "").toLowerCase();
-        if (msg.includes("deactivated") || msg.includes("disabled") || msg.includes("offline")) {
-          markRtdbClientUnavailable(120_000);
+        if (msg.includes("quota") || msg.includes("resource-exhausted")) {
+          console.warn("Firestore quota reached for user listener; using cached state.");
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.GET, `users/${userId}`);
+        } catch {
+          // Non-fatal real-time listener error logged above
         }
       }
     );
     return () => unsubscribe();
-  }, [user?.id, rtdbAvailable]);
+  }, [user?.id]);
 
-  // Publish client online presence to RTDB once on login / visibility return when RTDB is confirmed active
+  const lastPresencePushRef = useRef<number>(0);
+
+  // Publish lightweight client online presence to Cloud Firestore (throttled to once every 5 minutes)
   useEffect(() => {
     const userId = user?.id;
-    if (!rtdb || !rtdbAvailable || !userId) return;
+    if (!userId) return;
 
     let cancelled = false;
-    const presenceRef = ref(rtdb, `presence/${userId}`);
+    const userRef = doc(db, "users", userId);
+    const PRESENCE_THROTTLE_MS = 5 * 60_000;
 
     const pushPresence = (online: boolean) => {
-      if (cancelled || !isRtdbClientReady()) return;
-      try {
-        set(presenceRef, {
-          isOnline: online,
-          lastActive: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }).catch(() => {});
-      } catch {
-        // Ignore RTDB write errors safely
-      }
+      if (cancelled) return;
+      const now = Date.now();
+      if (now - lastPresencePushRef.current < PRESENCE_THROTTLE_MS) return;
+      lastPresencePushRef.current = now;
+      updateDoc(userRef, {
+        isOnline: online,
+        lastActive: new Date().toISOString(),
+      }).catch(() => {
+        // Ignore non-critical presence update errors
+      });
     };
-
-    try {
-      onDisconnect(presenceRef)
-        .set({
-          isOnline: false,
-          lastActive: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        })
-        .catch(() => {});
-    } catch {
-      // Ignore onDisconnect registration failures
-    }
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -502,7 +526,7 @@ export default function App() {
         document.removeEventListener("visibilitychange", handleVisibility);
       }
     };
-  }, [user?.id, rtdbAvailable]);
+  }, [user?.id]);
 
   const handleLoginSuccess = (newToken: string, loginUser: { id: string; username: string; role: "user" | "admin" }) => {
     localStorage.setItem("panda_token", newToken);

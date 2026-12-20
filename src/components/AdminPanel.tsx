@@ -1,11 +1,10 @@
 import { apiFetch } from "../lib/api";
 import {
-  rtdb,
-  ref,
-  get,
-  update,
-  isRtdbClientReady,
-  withRtdbClientTimeout,
+  db,
+  doc,
+  onSnapshot,
+  OperationType,
+  handleFirestoreError,
 } from "../lib/firebase";
 import {
   formatSafeDate,
@@ -22,7 +21,7 @@ import {
   safeNumber,
   safeString,
 } from "../lib/safeFormat";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { 
   ArrowLeft, Shield, Users, ArrowDownCircle, ArrowUpCircle, MessageSquare, 
   Settings, Send, Check, X, FileSpreadsheet, Landmark, Trophy, RefreshCw,
@@ -125,29 +124,75 @@ export default function AdminPanel({
   const [creditAmount, setCreditAmount] = useState<{ [userId: string]: string }>({});
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
   const [ticketsLoaded, setTicketsLoaded] = useState(false);
+  const [firestoreConnected, setFirestoreConnected] = useState(false);
 
-  const handleRefreshAll = (forceRefresh = true) => {
+  const settingsDirtyRef = useRef(false);
+  const settingsSyncedRef = useRef(false);
+
+  const handleRefreshAll = useCallback((forceRefresh = true) => {
     setLoading(true);
     setLastRefreshed(new Date());
+    if (forceRefresh) {
+      settingsDirtyRef.current = false;
+    }
     const tasks: Promise<any>[] = [
       fetchDashboardStats(forceRefresh),
       fetchUsers(forceRefresh),
-      fetchSettings(forceRefresh),
     ];
+    if (forceRefresh || !settingsSyncedRef.current) {
+      tasks.push(fetchSettings(forceRefresh));
+    }
     if (tab === "tickets" || ticketsLoaded) {
       tasks.push(fetchTickets(forceRefresh));
     }
-    Promise.all(tasks).finally(() => {
-      setTimeout(() => setLoading(false), 300);
-    });
-  };
+    Promise.all(tasks)
+      .then(() => {
+        setFirestoreConnected(true);
+      })
+      .finally(() => {
+        setTimeout(() => setLoading(false), 300);
+      });
+  }, [tab, ticketsLoaded, token]);
 
-  // One-time fetch on mount/token change (no background polling intervals)
+  // One-time initial load from cached backend API (no unbounded collection listeners)
   useEffect(() => {
     handleRefreshAll(false);
   }, [token]);
 
-  // Lazy-load support tickets only when Support Tickets tab is opened
+  // Keep ONLY a single-document real-time listener on settings/admin (1 read)
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      doc(db, "settings", "admin"),
+      (snap) => {
+        setFirestoreConnected(true);
+        settingsSyncedRef.current = true;
+        if (!snap.exists()) return;
+        const val = snap.data();
+        if (settingsDirtyRef.current) {
+          setSettings((prev) => ({ ...(prev || ({} as SiteSettings)), ...val }));
+        } else {
+          applySettingsToForm(val);
+        }
+        onSettingsUpdated?.(val as SiteSettings);
+      },
+      (err) => {
+        const msg = String(err?.message || err || "").toLowerCase();
+        if (msg.includes("quota") || msg.includes("resource-exhausted")) {
+          console.warn("Firestore quota reached for settings listener; using cached state.");
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.GET, "settings/admin");
+        } catch {
+          // Error details logged by handleFirestoreError
+        }
+      }
+    );
+
+    return () => unsubscribe();
+  }, []);
+
+  // Lazy one-time fetch for support tickets only when Tickets tab is opened
   useEffect(() => {
     if (tab === "tickets" && !ticketsLoaded) {
       fetchTickets(false);
@@ -314,20 +359,9 @@ export default function AdminPanel({
   };
 
   const fetchSettings = async (forceRefresh = false) => {
-    // 1. Try Firebase Realtime Database directly for lowest latency when RTDB is active
-    if (rtdb && isRtdbClientReady()) {
-      try {
-        const snap = await withRtdbClientTimeout(() => get(ref(rtdb, "settings/admin")), 1500);
-        if (snap && snap.exists()) {
-          applySettingsToForm(snap.val());
-          return;
-        }
-      } catch {
-        // Fall back to /api/settings when RTDB is unavailable or deactivated
-      }
-    }
+    if (!forceRefresh && settingsSyncedRef.current) return;
 
-    // 2. Fallback to backend /api/settings (never calls GET /api/admin/settings)
+    // Fetch via cached backend /api/settings (avoids redundant client reads alongside settings/admin listener)
     try {
       const response = await apiFetch(forceRefresh ? "/api/settings?refresh=true" : "/api/settings");
       if (response.ok) {
@@ -335,6 +369,7 @@ export default function AdminPanel({
         if (contentType && contentType.includes("application/json")) {
           const data = await response.json();
           if (data && typeof data === "object" && !data.error) {
+            settingsSyncedRef.current = true;
             applySettingsToForm(data);
             return;
           }
@@ -344,7 +379,7 @@ export default function AdminPanel({
       console.error("Error loading settings", err);
     }
 
-    // 3. Final fallback to already-loaded app settings
+    // Fallback to already-loaded app settings
     if (currentSettings) {
       applySettingsToForm(currentSettings);
     }
@@ -378,13 +413,13 @@ export default function AdminPanel({
         body: JSON.stringify({ action })
       });
       if (response.ok) {
-        handleRefreshAll();
+        handleRefreshAll(false);
       } else {
-        handleRefreshAll();
+        handleRefreshAll(false);
       }
     } catch (err) {
       console.error(err);
-      handleRefreshAll();
+      handleRefreshAll(false);
     } finally {
       setActionLoadingId(null);
     }
@@ -414,7 +449,7 @@ export default function AdminPanel({
         body: JSON.stringify({ action })
       });
       if (response.ok) {
-        handleRefreshAll();
+        handleRefreshAll(false);
       }
     } catch (err) {
       console.error(err);
@@ -424,6 +459,7 @@ export default function AdminPanel({
   };
 
   const handleKycAction = async (userId: string, action: "approve" | "reject") => {
+    setUserActionError(null);
     setActionLoadingId(userId);
     try {
       const response = await apiFetch(`/api/admin/users/${userId}/kyc`, {
@@ -434,17 +470,27 @@ export default function AdminPanel({
         },
         body: JSON.stringify({ action })
       });
+      const resData = await response.json().catch(() => null);
       if (response.ok) {
-        handleRefreshAll();
+        const nextKyc = action === "approve" ? "Approved" : "Not Submitted";
+        setUsers((prev) =>
+          prev.map((u) => (u && u.id === userId ? { ...u, kycStatus: nextKyc } : u))
+        );
+        setSettingsSuccess("KYC status updated and synced to Cloud Firestore!");
+        setTimeout(() => setSettingsSuccess(null), 4000);
+      } else {
+        setUserActionError(resData?.error || resData?.message || "Failed to update KYC status.");
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setUserActionError(err?.message || "Network error updating KYC status.");
     } finally {
       setActionLoadingId(null);
     }
   };
 
   const handleToggleUserBankStatus = async (bankId: string, isActive: boolean) => {
+    setUserActionError(null);
     try {
       const response = await apiFetch(`/api/banks/${bankId}/toggle`, {
         method: "POST",
@@ -455,10 +501,25 @@ export default function AdminPanel({
         body: JSON.stringify({ isActive })
       });
       if (response.ok) {
-        fetchUsers();
+        setUsers((prev) =>
+          prev.map((u) => {
+            const currentBanks = (u as any)?.bankAccounts;
+            if (!Array.isArray(currentBanks)) return u;
+            return {
+              ...u,
+              bankAccounts: currentBanks.map((b: any) =>
+                b && b.id === bankId ? { ...b, isActive } : b
+              ),
+            } as User;
+          })
+        );
+      } else {
+        const data = await response.json().catch(() => null);
+        setUserActionError(data?.error || "Failed to update bank status.");
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error toggling user bank status", err);
+      setUserActionError(err?.message || "Network error toggling bank status.");
     }
   };
 
@@ -466,6 +527,7 @@ export default function AdminPanel({
     const amount = Number(creditAmount[userId]);
     if (!amount || isNaN(amount) || amount <= 0) return;
 
+    setUserActionError(null);
     setActionLoadingId(userId);
     try {
       const response = await apiFetch(`/api/admin/users/${userId}/credit`, {
@@ -476,14 +538,30 @@ export default function AdminPanel({
         },
         body: JSON.stringify({ amount })
       });
+      const resData = await response.json().catch(() => null);
       if (response.ok) {
         setCreditAmount({ ...creditAmount, [userId]: "" });
-        handleRefreshAll();
-        setSettingsSuccess("Wallet balance adjusted successfully!");
-        setTimeout(() => setSettingsSuccess(null), 3000);
+        setUsers((prev) =>
+          prev.map((u) =>
+            u && u.id === userId
+              ? {
+                  ...u,
+                  walletBalance:
+                    resData?.user?.walletBalance !== undefined
+                      ? safeNumber(resData.user.walletBalance, u.walletBalance + amount)
+                      : u.walletBalance + amount,
+                }
+              : u
+          )
+        );
+        setSettingsSuccess("Wallet balance updated and synced to Cloud Firestore!");
+        setTimeout(() => setSettingsSuccess(null), 4000);
+      } else {
+        setUserActionError(resData?.error || resData?.message || "Failed to credit wallet balance.");
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setUserActionError(err?.message || "Network error updating balance.");
     } finally {
       setActionLoadingId(null);
     }
@@ -543,6 +621,7 @@ export default function AdminPanel({
   };
 
   const handleAddAdminBank = () => {
+    settingsDirtyRef.current = true;
     const newBank = {
       id: "admin-bank-" + Date.now(),
       name: `Bank ${editAdminBanks.length + 1}`,
@@ -558,10 +637,12 @@ export default function AdminPanel({
   };
 
   const handleUpdateAdminBank = (id: string, field: string, value: string | boolean) => {
+    settingsDirtyRef.current = true;
     setEditAdminBanks(editAdminBanks.map(b => b.id === id ? { ...b, [field]: value } : b));
   };
 
   const handleSetBankActive = (id: string) => {
+    settingsDirtyRef.current = true;
     const updated = editAdminBanks.map(b => ({
       ...b,
       isActive: b.id === id
@@ -577,6 +658,7 @@ export default function AdminPanel({
   };
 
   const handleRemoveAdminBank = (id: string) => {
+    settingsDirtyRef.current = true;
     const updated = editAdminBanks.filter(b => b.id !== id);
     if (updated.length > 0 && !updated.find(b => b.isActive)) {
       updated[0].isActive = true;
@@ -649,88 +731,35 @@ export default function AdminPanel({
       adminBanks: syncBanks,
     };
 
-    const rtdbPayload = {
-      id: "admin",
-      ...payload,
-      minDeposit: parsedMinDeposit.toFixed(2),
-      minWithdraw: parsedMinWithdraw.toFixed(2),
-      usdtBuyRate: buyRateVal.toFixed(2),
-      usdtSellRate: parsedUsdtRate.toFixed(2),
-      cleanFundRate: parsedUsdtRate.toFixed(2),
-      stockFundRate: parsedUsdtRate.toFixed(2),
-      ratFundRate: parsedUsdtRate.toFixed(2),
-    };
-
     setSavingSettings(true);
     try {
-      let backendSaved = false;
-      let rtdbSynced = false;
-      let rtdbReason = "";
-      let savedSettings: any = null;
-      let backendStatus = 0;
-      let backendError = "";
+      const response = await apiFetch("/api/admin/settings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const contentType = response.headers.get("content-type");
+      const resData = contentType && contentType.includes("application/json")
+        ? await response.json().catch(() => null)
+        : null;
 
-      try {
-        const response = await apiFetch("/api/admin/settings", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${token}`,
-          },
-          body: JSON.stringify(payload),
-        });
-        backendStatus = response.status;
-        const contentType = response.headers.get("content-type");
-        const resData = contentType && contentType.includes("application/json")
-          ? await response.json().catch(() => null)
-          : null;
-
-        if (response.status === 401 || response.status === 403 || response.status === 400) {
-          setSettingsError(resData?.error || "You do not have permission to update settings.");
-          return;
-        }
-
-        if (response.ok) {
-          backendSaved = true;
-          rtdbSynced = Boolean(resData?.rtdbSynced);
-          rtdbReason = safeString(resData?.rtdbReason, "");
-          savedSettings = resData?.settings || payload;
-        } else {
-          backendError = resData?.error || `Failed to save settings (${response.status}).`;
-        }
-      } catch (err: any) {
-        backendError = err?.message || "Network error contacting server.";
+      if (response.status === 401 || response.status === 403 || response.status === 400) {
+        setSettingsError(resData?.error || "You do not have permission to update settings.");
+        return;
       }
 
-      const rtdbKnownDeactivated = rtdbReason.toLowerCase().includes("deactivated");
-      const shouldTryDirectRtdb =
-        !rtdbSynced &&
-        !rtdbKnownDeactivated &&
-        Boolean(rtdb) &&
-        isRtdbClientReady() &&
-        (backendSaved || backendStatus === 0 || backendStatus === 404 || backendStatus >= 500);
-
-      if (shouldTryDirectRtdb && rtdb) {
-        try {
-          await withRtdbClientTimeout(() => update(ref(rtdb, "settings/admin"), rtdbPayload), 2000);
-          rtdbSynced = true;
-          if (!savedSettings) savedSettings = payload;
-        } catch {
-          // RTDB temporarily unavailable; rely on backend save status
-        }
-      }
-
-      if (backendSaved || rtdbSynced) {
-        applySettingsToForm(savedSettings || payload);
-        onSettingsUpdated?.((savedSettings || payload) as SiteSettings);
-        setSettingsSuccess(
-          rtdbSynced
-            ? "Site config credentials refreshed and saved permanently!"
-            : "Settings saved locally. Firebase Realtime Database is currently unreachable, so cloud sync will resume once it is re-enabled."
-        );
+      if (response.ok) {
+        const savedSettings = resData?.settings || payload;
+        settingsDirtyRef.current = false;
+        applySettingsToForm(savedSettings);
+        onSettingsUpdated?.(savedSettings as SiteSettings);
+        setSettingsSuccess("Site config credentials refreshed and saved to Cloud Firestore!");
         setTimeout(() => setSettingsSuccess(null), 5000);
       } else {
-        setSettingsError(backendError || "Failed to save settings. Please try again.");
+        setSettingsError(resData?.error || `Failed to save settings (${response.status}).`);
       }
     } catch (err: any) {
       console.error(err);
@@ -754,9 +783,27 @@ export default function AdminPanel({
         body: JSON.stringify({ message: ticketReplyText, status: "closed" })
       });
       if (response.ok) {
+        const repliedText = ticketReplyText;
+        const repliedId = activeTicketId;
         setTicketReplyText("");
         setActiveTicketId(null);
-        handleRefreshAll();
+        setTickets((prev) =>
+          prev.map((t) =>
+            t && t.id === repliedId
+              ? {
+                  ...t,
+                  status: "closed",
+                  replies: [
+                    ...(Array.isArray(t.replies) ? t.replies : []),
+                    { sender: "admin", message: repliedText, createdAt: new Date().toISOString() },
+                  ],
+                }
+              : t
+          )
+        );
+        setStats((prev) =>
+          prev ? { ...prev, openTickets: Math.max(0, prev.openTickets - 1) } : prev
+        );
       }
     } catch (err) {
       console.error(err);
@@ -779,9 +826,11 @@ export default function AdminPanel({
         }
       });
       if (res.ok) {
-        setUsers(users.filter(u => u.id !== userId));
+        setUsers((prev) => prev.filter(u => u.id !== userId));
+        setStats((prev) =>
+          prev ? { ...prev, totalUsers: Math.max(0, prev.totalUsers - 1) } : prev
+        );
         alert("User deleted successfully.");
-        handleRefreshAll();
       } else {
         const data = await res.json();
         alert(data.error || "Failed to delete user");
@@ -848,9 +897,15 @@ export default function AdminPanel({
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-full flex items-center justify-center bg-gradient-to-br from-red-600 to-rose-600 border border-red-500/30 text-white font-black text-sm tracking-widest shrink-0 shadow-lg">PP</div>
               <div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Shield className="w-4 h-4 text-red-500" />
                   <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">PANDA PANEL CONTROL</h2>
+                  {firestoreConnected && (
+                    <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-green-500/10 text-green-400 border border-green-500/20">
+                      <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
+                      Firestore Live
+                    </span>
+                  )}
                 </div>
                 <p className="text-[10px] text-slate-400 mt-0.5 font-bold uppercase flex items-center gap-1.5">
                   Executive Admin Portal &bull; Updated {formatSafeTime(lastRefreshed, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
@@ -1432,6 +1487,12 @@ export default function AdminPanel({
             </div>
           </div>
 
+          {settingsSuccess && (
+            <div className="p-2.5 bg-green-950/40 border border-green-900/40 text-green-300 rounded-xl text-[10px] font-black uppercase tracking-wider">
+              {settingsSuccess}
+            </div>
+          )}
+
           {userActionError && (
             <div className="p-2.5 bg-red-950/40 border border-red-900/40 text-red-300 rounded-xl text-[10px] font-black uppercase tracking-wider">
               {userActionError}
@@ -1867,7 +1928,11 @@ export default function AdminPanel({
           {settingsSuccess && <div className="p-2.5 bg-green-950/40 border border-green-900/40 text-green-300 rounded-xl text-[10px] font-black uppercase tracking-wider">{settingsSuccess}</div>}
           {settingsError && <div className="p-2.5 bg-red-950/40 border border-red-900/40 text-red-300 rounded-xl text-[10px] font-black uppercase tracking-wider">{settingsError}</div>}
 
-          <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
+          <form
+            onSubmit={handleSaveSettings}
+            onChangeCapture={() => { settingsDirtyRef.current = true; }}
+            className="space-y-4 text-xs"
+          >
             <div className="flex items-center justify-between p-4 bg-[#05070D] border border-slate-800/60 rounded-2xl mb-4">
               <div>
                 <span className="text-slate-200 font-black block text-xs uppercase tracking-wider">Enable Global Deposits</span>
@@ -2014,7 +2079,7 @@ export default function AdminPanel({
               </div>
               <button
                 type="button"
-                onClick={() => setEditLiveActivityEnabled(!editLiveActivityEnabled)}
+                onClick={() => { settingsDirtyRef.current = true; setEditLiveActivityEnabled(!editLiveActivityEnabled); }}
                 className={`w-12 h-6 rounded-full transition-colors relative ${editLiveActivityEnabled ? "bg-green-500" : "bg-slate-800"}`}
               >
                 <div className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${editLiveActivityEnabled ? "translate-x-6" : ""}`} />
